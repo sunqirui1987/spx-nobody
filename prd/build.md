@@ -6,7 +6,7 @@
 
 ## 准备工具链
 
-[go.mod](../go.mod) 声明 Go 1.26.0，使用 `github.com/goplus/spx/v4 v4.0.0`、`github.com/cogentcore/webgpu v0.23.0` 和 `golang.org/x/image v0.23.0`。构建从 Go 模块缓存读取发布版 SPX 和字体。
+[go.mod](../go.mod) 声明 Go 1.26.0，使用 `github.com/goplus/spx/v4 v4.0.0`、`github.com/cogentcore/webgpu v0.23.0` 和 `golang.org/x/image v0.23.0`。界面使用的两份思源黑体子集来自 SPX v4.0.0，随仓库保存在 [scripts/font/assets/](../scripts/font/assets/)。生成字形时直接读取本地字体。
 
 ```sh
 go version

@@ -35,9 +35,9 @@ ifeq ($(shell go env GOOS),darwin)
 	go test -count=1 -v ./tools
 endif
 
-characters/compiled/.type: scripts/font/main.xgo go.mod $(wildcard src/stage/*.xgo characters/profiles/*.json)
+characters/compiled/.type: scripts/font/main.xgo scripts/font/assets/default.ttf scripts/font/assets/basic-chinese.ttf go.mod $(wildcard src/stage/*.xgo characters/profiles/*.json)
 	xgo go ./scripts/font
-	go run ./scripts/font "$$(go list -m -f '{{.Dir}}' github.com/goplus/spx/v4)"
+	go run ./scripts/font
 	touch "$@"
 
 generate: characters/compiled/.ready characters/compiled/.type
@@ -52,7 +52,7 @@ wasm: generate
 	mkdir -p "$(WEB_DIR)"
 	GOOS=js GOARCH=wasm go build -ldflags "$(CHARACTER_FLAGS)" -o "$(WEB_DIR)/portrait.wasm" ./tools
 	sed "s/__PORTRAIT_WASM_BYTES__/$$(wc -c < "$(WEB_DIR)/portrait.wasm" | tr -d '[:space:]')/" tools/index.html > "$(WEB_DIR)/index.html"
-	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" NOTICE "$(WEB_DIR)/"
+	cp -f "$$(go env GOROOT)/lib/wasm/wasm_exec.js" NOTICE "$(WEB_DIR)/"
 
 build: wasm
 

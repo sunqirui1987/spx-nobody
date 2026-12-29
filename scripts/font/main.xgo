@@ -1,4 +1,4 @@
-// Rasterize the UI glyphs from the same released SPX module as the engine.
+// Rasterize the UI glyphs from the font subsets bundled with this generator.
 // Only glyphs used by the interface and embedded character names are shipped.
 package main
 
@@ -22,15 +22,15 @@ func check(err error) {
 }
 func read(path string) []byte { b, e := os.ReadFile(path); check(e); return b }
 func face(name string) font.Face {
-	f, e := opentype.Parse(read(filepath.Join(os.Args[1], name)))
+	f, e := opentype.Parse(read(filepath.Join("scripts/font/assets", name)))
 	check(e)
 	v, e := opentype.NewFace(f, &opentype.FaceOptions{Size: 36, DPI: 72, Hinting: font.HintingNone})
 	check(e)
 	return v
 }
 func main() {
-	latin := face("cmd/spx/template/project/engine/fonts/default.ttf")
-	han := face("test/ProjectFonts/assets/fonts/basic-chinese/basic-chinese.ttf")
+	latin := face("default.ttf")
+	han := face("basic-chinese.ttf")
 	defer latin.Close()
 	defer han.Close()
 	chars := map[rune]bool{}
