@@ -84,9 +84,9 @@ make check
 | `make build` 或 `make wasm` | 把 `index.html`、`wasm_exec.js`、`portrait.wasm` 和 `NOTICE` 写入 `.builds/web/`，可一同部署到静态站点。 |
 | `make serve`、`make run` 或 `make` | 构建 Web 产物并以前台服务方式运行。在终端输出访问地址。 |
 | `make generate` | 从 `internal/anatomy/` 和 `src/` 下的 XGo 源码生成 Go 文件。 |
-| `make check` | 生成数据包读取代码，再执行 `xgo test -count=1 -v ./src/...`，包括使用 GPU 的离屏测试。 |
+| `make check` | 先生成 XGo 源码，再执行 `xgo test -count=1 -v ./src/...`，包括使用 GPU 的离屏测试。 |
 
-`Makefile` 先生成数据包读取和共享场景的 Go 源码。Web 还会用 `GOOS=js GOARCH=wasm xgo go ./internal/browser` 生成浏览器适配层，再用同样的目标参数编译 `./tools`。Wasm 运行时脚本从当前 Go 工具链的 `$(go env GOROOT)/lib/wasm/wasm_exec.js` 复制，和生成的 Wasm 使用同一版本的 Go 运行时。
+`Makefile` 按依赖顺序生成 XGo 的 Go 源码。先处理测量数据和基础数据包，再处理 `ortak`、各场景子模块和组合入口 `cizici`。这样全新检出也会在 Go 加载依赖前得到所需的生成文件。Web 随后用 `GOOS=js GOARCH=wasm xgo go ./internal/browser` 生成浏览器适配层，再用同样的目标参数编译 `./tools`。Wasm 运行时脚本从当前 Go 工具链的 `$(go env GOROOT)/lib/wasm/wasm_exec.js` 复制，和生成的 Wasm 使用同一版本的 Go 运行时。
 
 macOS 通过 `GOOS=darwin CGO_ENABLED=1 go build ./tools` 构建可执行文件，并将它放在 `.app/Contents/MacOS/SPXNobody`。应用元数据来自 `tools/Info.plist`。着色器编译进二进制，启动只需要应用包本身。
 

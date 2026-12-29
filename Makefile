@@ -7,13 +7,14 @@ MAC_APP := .builds/mac/SPX Nobody.app
 
 .PHONY: check generate build web run serve wasm mac
 
-check:
-	xgo go ./internal/anatomy
+check: generate
 	xgo test -count=1 -v ./src/...
 
 generate:
-	xgo go ./internal/anatomy
-	xgo go ./src/...
+	xgo go ./internal/anatomy ./src/sozlesme ./src/yontu ./src/yas ./src/doku ./src/su
+	xgo go ./src/ortak
+	xgo go ./src/alet/... ./src/fizik ./src/giysi ./src/goz ./src/hucre ./src/kafes ./src/kil ./src/sayfa
+	xgo go ./src/cizici
 
 wasm: generate
 	GOOS=js GOARCH=wasm xgo go ./internal/browser
