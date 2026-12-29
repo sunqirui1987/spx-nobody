@@ -1,0 +1,44 @@
+package browser
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/sayfa"
+	"math"
+
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+)
+
+func Run(face *cizici.Live, geometry cizici.Geometry, programs string) {
+	c := input()
+	ui := panel(face)
+	r := setup(geometry, c, ui.light, programs)
+	geometry = cizici.Geometry{}
+	first := true
+	for {
+		dt := math.Min(.1, c.Next())
+		in := sayfa.ReadInput(c.X, c.Y, c.Buttons, c.Keys, &c.Wheel, dt)
+		if c.resize || (!ui.light && r.quality.Sample(dt)) {
+			r.resize(c, ui.light)
+		}
+		if !ui.enabled || (ui.light && in.Tool == 2) {
+			in.Tool = 0
+		}
+		if c.cancel {
+			in.Rotate = false
+			in.Left = false
+			c.cancel = false
+		}
+		face.Second(c.extra.x, c.extra.y, c.extra.id != 0 && !c.pinch, dt)
+		frame := face.Tick(in, dt)
+		if ui.light {
+			frame[51] = 0
+		}
+		r.draw(frame, ui.raining)
+		ui.update(face, frame, c)
+		if first {
+			element("stage").Set("hidden", false)
+			element("message").Set("hidden", true)
+			ui.bar.Set("hidden", false)
+			first = false
+		}
+	}
+}

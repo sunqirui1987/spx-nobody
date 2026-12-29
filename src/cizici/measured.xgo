@@ -1,0 +1,28 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/internal/anatomy"
+
+// The measured head and the XGo subdivision share topology and UV charts.
+func MeasuredLive() (*Live, Geometry) {
+	data := anatomy.Sections()
+	m := NewMesh()
+	m.Base = anatomy.Floats(data["age58"])
+	m.Region = data["bolge"]
+	for a, name := range []string{"age8", "age24", "age90"} {
+		for j, q := range anatomy.Floats(data[name]) {
+			m.Delta[a*len(m.Base)+j] = q - m.Base[j]
+		}
+	}
+	for i, name := range []string{"kas_L", "kas_R", "sac", "biyik", "cenesakal", "yanaksakal"} {
+		m.Mask[i] = anatomy.Floats(data[name])
+	}
+	l, g := prepareLive(m, false)
+	l.referenceGrip = true
+	lip, jaw := anatomy.Floats(data["lip"]), anatomy.Floats(data["cene"])
+	for i := range m.Region {
+		r := g.Rest[40*i:]
+		r[3], r[7], r[11], r[15], r[19] = m.UV[2*i], m.UV[2*i+1], jaw[i], lip[4*i], lip[4*i+1]
+		r[23], r[27] = lip[4*i+2], lip[4*i+3]
+	}
+	return l, g
+}

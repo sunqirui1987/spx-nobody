@@ -1,0 +1,74 @@
+package cizici
+
+import "math"
+
+type Dynamics struct {
+	activeTime, remainder, water, rain float64
+	pose                               [48]float32
+}
+
+const RainCount = 640
+
+var Partitions = [8]int{0, 2216, 4477, 6757, 9088, 11400, 13610, 15535}
+var SensitiveCount = [7]int{656, 656, 670, 669, 639, 610, 481}
+var Buffers = map[int]string{4: "strands", 9: "cells", 10: "nodes", 11: "incidence", 12: "links", 13: "seams", 15: "weights", 18: "atoms", 21: "pigment", 22: "mouth", 23: "teeth", 42: "lipDye", 43: "contacts"}
+
+// Paired actions, ordered from the medial frontalis through the buccinator.
+func (r *Dynamics) Expressions(v []float32) []float32 {
+	if v[15] <= v[76]+.00001 {
+		r.pose = [48]float32{}
+		r.remainder = 0
+		r.activeTime = 0
+	}
+	r.activeTime -= float64(v[76])
+	if v[32] != 0 || v[33] != 0 || v[40] != 0 || v[41] != 0 || v[43] > .1 {
+		r.activeTime = .8
+	}
+	t := float64(v[15])
+	cold, wind, shut, shock := v[68], v[35], v[23], v[43]
+	smile := float32(math.Max(0, math.Sin(t*.69)))*.16 + .09*v[24] + .064*v[25]
+	opening := .145*shock + .006*v[24] + .005*v[25] + .012*v[69] + .008*cold*float32(1+math.Sin(t*37))
+	for _, offset := range []int{28, 36} {
+		if math.Abs(float64(v[offset])) < .033 && v[offset+1] < -.036 && v[offset+1] > -.077 && v[offset+2] > .065 {
+			opening += float32(math.Min(.22, math.Max(0, float64(-v[offset+5]*7))))
+		}
+	}
+	v[59] = opening
+	for side := 0; side < 2; side++ {
+		brow := float32(.052 + .044*math.Sin(t*.97+float64(side)*.17))
+		strength := [23]float32{brow + .28*shock, brow + .16*shock, .21*wind + .23*cold, .16 * wind, .13*shut + .24*smile, .25 * shut, .08 * shock, .36 * smile, smile, .25 * smile, .14 * cold, opening, .1 * cold, .12 * wind, .05 * cold, .35 * smile, .18 * v[69], .06 * shock, .08 * cold, .11 * wind, .045 * v[69], .042 * v[69], .04 * wind}
+		for i, w := range strength {
+			k := 2*i + side
+			r.pose[k] += (w - r.pose[k]) * float32(1-math.Exp(-float64(v[76])*(17.+float64(side))))
+		}
+	}
+	return r.pose[:]
+}
+func (r *Dynamics) Tissue(dt float64) (int, bool) {
+	r.remainder = math.Min(16, r.remainder+dt*480)
+	n := int(r.remainder)
+	r.remainder -= float64(n)
+	return n, r.activeTime <= 0
+}
+func (r *Dynamics) Water(v []float32) int {
+	if v[78] > 0 {
+		r.water = 0
+	}
+	r.water = math.Min(12, r.water+float64(v[76])*360)
+	n := int(r.water)
+	r.water -= float64(n)
+	return n
+}
+func (r *Dynamics) Rain(v []float32, on bool) bool {
+	v[63] = 0
+	if on {
+		v[63] = 1
+		if r.rain == 0 {
+			v[63] = 2
+		}
+		r.rain = 2.5
+	} else {
+		r.rain = math.Max(0, r.rain-math.Min(.05, float64(v[76])))
+	}
+	return r.rain > 0
+}

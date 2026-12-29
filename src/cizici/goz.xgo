@@ -1,0 +1,174 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/goz"
+import "math"
+
+type eyeFrame struct{ x, y, z vec }
+
+// Listing rotation from goz/olcu.ts: no extra roll about the visual axis.
+func eyeAxes(yaw, pitch float64) eyeFrame {
+	sy, cy := math.Sincos(yaw)
+	sp, cp := math.Sincos(pitch)
+	z := vec{sy * cp, sp, cy * cp}
+	s := math.Hypot(z.x, z.y)
+	if s < 1e-6 {
+		return eyeFrame{vec{1, 0, 0}, vec{0, 1, 0}, vec{0, 0, 1}}
+	}
+	axis := vec{-z.y / s, z.x / s, 0}
+	turn := func(v vec) vec { return v.mul(z.z).plus(axis.cross(v).mul(s)).plus(axis.mul(axis.dot(v) * (1 - z.z))) }
+	return eyeFrame{turn(vec{1, 0, 0}), turn(vec{0, 1, 0}), z}
+}
+func (f eyeFrame) local(p vec) vec { return vec{f.x.dot(p), f.y.dot(p), f.z.dot(p)} }
+func (f eyeFrame) world(p vec) vec { return f.x.mul(p.x).plus(f.y.mul(p.y)).plus(f.z.mul(p.z)) }
+func eyeShape(p vec) (float64, vec) {
+	b := math.Sqrt(p.dot(p))
+	a := b - goz.ScleraRadius
+	s := goz.CorneaTop - p.z
+	k := (p.x*p.x + p.y*p.y + goz.CorneaShape*s*s - 2*goz.CorneaRadius*s) / (2 * goz.CorneaRadius)
+	h := clamp(.5+2*(a-k), 0, 1)
+	return a + (k-a)*h - .25*h*(1-h), mix3(p.mul(1/b), vec{p.x / goz.CorneaRadius, p.y / goz.CorneaRadius, 1 - goz.CorneaShape*s/goz.CorneaRadius}, h)
+}
+func eyeHit(o, d vec) float64 {
+	b := o.dot(d)
+	// Use the squared cross product to avoid cancellation at a distant camera.
+	perpendicular := o.cross(d)
+	disc := goz.ScleraRadius*goz.ScleraRadius - perpendicular.dot(perpendicular)
+	t := 1e9
+	if disc >= 0 {
+		t = -b - math.Sqrt(disc)
+	}
+	z := goz.CorneaTop - o.z
+	A := d.x*d.x + d.y*d.y + goz.CorneaShape*d.z*d.z
+	B := o.x*d.x + o.y*d.y + (-goz.CorneaShape*z+goz.CorneaRadius)*d.z
+	C := o.x*o.x + o.y*o.y + goz.CorneaShape*z*z - 2*goz.CorneaRadius*z
+	if E := B*B - A*C; E >= 0 {
+		t = math.Min(t, (-B-math.Sqrt(E))/A)
+	}
+	if t > 1e8 || t < 0 {
+		return -1
+	}
+	for i := 0; i < 3; i++ {
+		a, n := eyeShape(o.plus(d.mul(t)))
+		t -= a / math.Min(-.15, n.dot(d))
+	}
+	return t
+}
+func eyeWhite(age float64, corner bool) vec {
+	ages := [5]float64{8, 25, 58, 75, 90}
+	colors := [5]vec{{.625, .578, .562}, {.612, .552, .518}, {.525, .466, .412}, {.555, .462, .378}, {.620, .500, .425}}
+	if corner {
+		colors = [5]vec{{.635, .555, .520}, {.575, .462, .395}, {.480, .385, .300}, {.462, .325, .222}, {.452, .300, .205}}
+	}
+	i := 0
+	for i < 3 && age > ages[i+1] {
+		i++
+	}
+	return mix3(colors[i], colors[i+1], clamp((age-ages[i])/(ages[i+1]-ages[i]), 0, 1))
+}
+
+// Radial fibres, collarette and limbal ring in linear reflectance.
+func (s *Surface) irisPixel(side int, pupil, r, a float64) vec {
+	t := clamp((r-pupil)/(goz.IrisRadius-pupil), 0, 1)
+	u := a + .021*math.Sin(9*a+2*t) + .008*math.Sin(24*a-5*t)
+	seed := uint32(side*1024 + 11)
+	noise := func(n float64) float64 {
+		x := (u/(2*math.Pi) + 2) * n
+		k := uint32(x)
+		f := x - float64(k)
+		return hash(seed+k%uint32(n))*(1-f) + hash(seed+(k+1)%uint32(n))*f
+	}
+	edge := .33 + .14*noise(23) + .06*math.Sin(17*a)
+	brown := .9 * smooth(edge+.08, edge-.08, t)
+	col := mix3(vec{.160, .158, .108}, vec{.140, .102, .052}, brown)
+	fibres := .44 + .53*noise(149) + .35*noise(63) + .18*noise(11)
+	fibres *= 1 - .28*smooth(.2, 0, t) - .76*smooth(.8, 1, t)
+	return col.mul(fibres)
+}
+func (l softbox) reflection(p, d vec) float64 {
+	den := l.d.dot(d)
+	if den <= 0 {
+		return 0
+	}
+	q := p.plus(d.mul(l.d.dot(l.center.sub(p)) / den)).sub(l.center)
+	u, v := math.Abs(q.dot(l.u)/l.u.dot(l.u)), math.Abs(q.dot(l.v)/l.v.dot(l.v))
+	a := math.Max(u, v)
+	return .65*smooth(1.04, .96, a) + .35*smooth(.60, .50, a)
+}
+func (s *Surface) eye(c camera, center vec, side int, age float64, w [4]float64) {
+	origin := c.origin()
+	// Neutral gaze at the viewer, with the original left/right kappa offset.
+	dir := origin.sub(center)
+	sign := 1.0 - 2*float64(side)
+	yaw := clamp(math.Atan2(dir.x, dir.z), -30*rad, 30*rad) + sign*5.5*rad
+	pitch := math.Atan2(dir.y, math.Hypot(dir.x, dir.z)) - 1.5*rad
+	f := eyeAxes(yaw, pitch)
+	o := f.local(dir.mul(1000))
+	rp := goz.PupilRadius(age) * (1 - .35*s.scene.brightness)
+	p := c.project(center)
+	r := .014 * c.zoom * Scale * 1.5 / (1.5 - p.z/Scale)
+	sclera, corner := eyeWhite(age, false), eyeWhite(age, true)
+	tint := 1.02*w[0] + 1.36*w[1] + w[2] + 1.04*w[3]
+	for x := int(math.Max(0, p.x-r)); x <= int(math.Min(Width-1, p.x+r)); x++ {
+		// Find the upper edge of the visible globe for a local eyelid shadow.
+		top := float64(Height)
+		for y := int(math.Max(0, p.y-r)); y <= int(math.Min(Height-1, p.y+r)); y++ {
+			d := c.ray(float64(x), float64(y))
+			local := f.local(d)
+			t := eyeHit(o, local)
+			if t < 0 {
+				continue
+			}
+			hit := origin.plus(d.mul(.001 * t))
+			z := hit.sub(c.focus).dot(c.back) * Scale
+			i := y*Width + x
+			if s.depth[i] >= z {
+				continue
+			}
+			top = math.Min(top, float64(y))
+			q := o.plus(local.mul(t))
+			_, gradient := eyeShape(q)
+			n := gradient.unit()
+			mu := clamp(-local.dot(n), 0, 1)
+			eta := 1 / goz.CorneaIndex
+			e := local.mul(eta).plus(n.mul(eta*mu - math.Sqrt(1-eta*eta*(1-mu*mu))))
+			iris := vec{}
+			pupil := 0.0
+			if q.z > 7 && e.z < -.02 {
+				ip := q
+				for step := 0; step < 3; step++ {
+					r0 := math.Hypot(ip.x, ip.y/goz.IrisAspect)
+					z0 := goz.CorneaTop - 3.10 - .25*(r0-rp)/(goz.IrisRadius-rp)
+					ip = q.plus(e.mul((z0 - q.z) / e.z))
+				}
+				a := math.Atan2(ip.y/goz.IrisAspect, ip.x)
+				rr := math.Hypot(ip.x, ip.y/goz.IrisAspect) * (1 + .014*math.Cos(2*a+.7) + .009*math.Cos(3*a+2.1) + .006*math.Cos(7*a))
+				iris = s.irisPixel(side, rp, rr, a)
+				iris = vec{iris.x * .95, iris.y * .82, iris.z * .74}.mul(tint)
+				pupil = smooth(rp-.19, rp+.19, rr)
+				iris = mix3(vec{.0035, .0028, .0023}, iris, pupil)
+				arcus := .50 * smooth(42, 82, age) * (1 - .45*w[3]) * smooth(4.55, 5, rr) * smooth(5.78, 5.40, rr)
+				iris = mix3(iris, vec{.28, .29, .28}, arcus)
+			}
+			white := smooth(5.58, 6.22, math.Hypot(q.x, q.y/goz.IrisAspect))
+			if q.z <= 7 {
+				white = 1
+			}
+			nw := f.world(n)
+			light := .23 + .56*positive(nw.dot(c.key)) + .10*positive(nw.dot(c.fill))
+			lid := 1 - .61*math.Exp(-(float64(y)-top)/3.8)
+			ak := mix3(sclera, corner, smooth(4, 11, math.Abs(hit.x-center.x)*1000))
+			col := mix3(iris, ak.mul(.65), white).mul(light * lid)
+			g := math.Sqrt(goz.CorneaIndex*goz.CorneaIndex - 1 + mu*mu)
+			a, b := (g-mu)/(g+mu), (mu*(g+mu)-1)/(mu*(g-mu)+1)
+			fresnel := .5 * a * a * (1 + b*b)
+			reflection := d.plus(nw.mul(-2 * nw.dot(d)))
+			glare := c.lamps[0].reflection(hit, reflection) * fresnel * lid
+			glare *= .20 + .80*(1-white)
+			col = col.mul(1 - fresnel).plus(vec{1, .98, .94}.mul(glare))
+			pix := s.Img.Pix[4*i:][:3]
+			pix[0], pix[1], pix[2] = channel(292*math.Sqrt(col.x)), channel(285*math.Sqrt(col.y)), channel(278*math.Sqrt(col.z))
+			s.depth[i] = z
+			s.surfaceID[i] = 3
+		}
+	}
+}

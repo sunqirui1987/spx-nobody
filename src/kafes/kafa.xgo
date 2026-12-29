@@ -1,0 +1,87 @@
+package kafes
+
+import "github.com/sunqirui1987/spx-nobody/src/yontu"
+
+type Head struct {
+	Base, Delta, UV []float32
+	Index, Seam     []uint32
+	Region          []byte
+}
+
+func Build() *Head {
+	c := newCage()
+	q, original := c.cut()
+	n := len(c.names)
+	geom, sharp := c.faces, c.sharp
+	pos := make([]float64, n*12)
+	labels := make([]byte, n)
+	uv := make([]float64, len(original)*2)
+	for i, v := range original {
+		row := yontu.Landmarks[i]
+		for j, x := range row[:12] {
+			pos[12*v+j] = float64(x) / 1e5
+		}
+		labels[v] = byte(row[12])
+		for j, x := range uvCage[i] {
+			uv[2*i+j] = float64(x) / 65535
+		}
+	}
+	// Fit measured surface points in welded space, leaving the UV charts independent.
+	target := append([]float64(nil), pos...)
+	g := divide(n, geom, sharp)
+	for iteration := 0; iteration < 7; iteration++ {
+		fit := g.carry(pos, 12)
+		for j := range pos {
+			pos[j] += target[j] - (1.31*fit[j] - .31*pos[j])
+		}
+	}
+	for level := 0; level < 3; level++ {
+		if level > 0 {
+			g = divide(n, geom, sharp)
+		}
+		u := divide(len(uv)/2, q, nil)
+		pos = g.carry(pos, 12)
+		uv = u.carry(uv, 2)
+		for _, e := range g.edges {
+			labels = append(labels, labels[e.a])
+		}
+		for _, f := range geom {
+			labels = append(labels, labels[f[0]])
+		}
+		geom, n, sharp, q = g.children, g.size(), g.sharp, u.children
+	}
+	size := len(uv) / 2
+	orig, first := copies(q, geom, size, n)
+	m := &Head{Base: make([]float32, 3*size), Delta: make([]float32, 9*size), UV: make([]float32, len(uv)), Index: make([]uint32, 0, 6*len(q)), Seam: make([]uint32, size), Region: make([]byte, size)}
+	for i, x := range uv {
+		m.UV[i] = float32(x)
+	}
+	for i, k := range orig {
+		m.Seam[i] = first[k]
+		m.Region[i] = labels[k]
+		v := pos[12*k:]
+		for j := 0; j < 3; j++ {
+			m.Base[3*i+j] = float32(v[j])
+			for a := 0; a < 3; a++ {
+				m.Delta[3*(a*size+i)+j] = float32(v[3*(a+1)+j])
+			}
+		}
+	}
+	cursor, run, flip := int(splits[0]), 1, false
+	for idx, f := range q {
+		if idx == cursor {
+			flip = !flip
+			if run < len(splits) {
+				cursor += int(splits[run]) + 1
+				run++
+			}
+		}
+		a, b, c, d := uint32(f[0]), uint32(f[1]), uint32(f[2]), uint32(f[3])
+		if flip {
+			m.Index = append(m.Index, a, b, c, a, c, d)
+		} else {
+			m.Index = append(m.Index, a, b, d, b, c, d)
+		}
+	}
+	return m
+}

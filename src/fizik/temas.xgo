@@ -1,0 +1,14 @@
+package fizik
+
+import "github.com/sunqirui1987/spx-nobody/src/yas"
+import "math"
+
+func Falloff(distanceSquared float64) float64 {
+	r := math.Max(0, 1-distanceSquared/(.058*.058))
+	return r * r * r
+}
+func Grip(age, dist float64) float64 {
+	limit := .048 * yas.FactorsAt(yas.Weights(age)).Grip
+	return limit / math.Sqrt(limit*limit+dist*dist)
+}
+func Recovery(age float64) float64 { return 20 / math.Sqrt(yas.FactorsAt(yas.Weights(age)).Recovery) }

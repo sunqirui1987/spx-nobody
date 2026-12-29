@@ -1,0 +1,27 @@
+package sayfa
+
+import "testing"
+
+func TestQuality(t *testing.T) {
+	q := Quality{}
+	start := q.Pixels()
+	for i := 0; i < 48; i++ {
+		q.Sample(.5)
+		q.Sample(1. / 60)
+	}
+	if q.Pixels() != start {
+		t.Fatal("pausing the tab reduced quality")
+	}
+	for i := 0; i < 48; i++ {
+		q.Sample(1. / 30)
+	}
+	if q.Pixels() >= start {
+		t.Fatal("did not reduce resolution")
+	}
+	for i := 0; i < 48*8; i++ {
+		q.Sample(1. / 60)
+	}
+	if q.Pixels() != start {
+		t.Fatal("did not restore quality")
+	}
+}

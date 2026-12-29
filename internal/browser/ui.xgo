@@ -1,0 +1,175 @@
+package browser
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"github.com/sunqirui1987/spx-nobody/src/yas"
+	"math"
+	"strconv"
+	"syscall/js"
+)
+
+type controls struct {
+	age, temp, tools, bar, sound, ring js.Value
+	buttons                            [3]js.Value
+	enabled, light, record, hidden     bool
+	raining                           bool
+	lastAge, lastTemp                  float64
+	tool                               int
+	audio                              sound
+}
+
+func panel(face *cizici.Live) *controls {
+	query := window.Get("URLSearchParams").New(window.Get("location").Get("search"))
+	option := func(k string) string { return query.Call("get", k).String() }
+	u := &controls{age: element("age"), temp: element("temp"), bar: element("ui"), tools: element("tools"), sound: element("sound"), ring: element("ring"), enabled: option("alet") != "0", light: option("hafif") == "1", record: option("kayit") == "1", lastTemp: -99, tool: -1}
+	if age, err := strconv.ParseFloat(option("yas"), 64); err == nil && !math.IsNaN(age) {
+		face.SetAge(age, true)
+	}
+	listen(u.age, "input", func(js.Value) { face.SetAge(u.age.Get("valueAsNumber").Float(), false) })
+	listen(u.age, "change", func(js.Value) { face.SetAge(yas.Snap(u.age.Get("valueAsNumber").Float()), false) })
+	listen(u.temp, "input", func(js.Value) { face.Temperature(u.temp.Get("valueAsNumber").Float()) })
+	for i := range u.buttons {
+		id := i + 1
+		b := element("tool" + strconv.Itoa(id))
+		u.buttons[i] = b
+		listen(b, "click", func(js.Value) { face.ToggleTool(id); b.Call("blur") })
+	}
+	u.tools.Set("hidden", !u.enabled)
+	element("temp-control").Set("hidden", !u.enabled)
+	rain := element("rain")
+	rain.Set("hidden", !u.enabled)
+	listen(rain, "click", func(js.Value) {
+		u.raining = !u.raining
+		rain.Call("setAttribute", "aria-pressed", strconv.FormatBool(u.raining))
+	})
+	language(option("lang"))
+	if u.light {
+		u.buttons[1].Set("hidden", true)
+	}
+	listen(element("home"), "click", func(js.Value) { face.Home(); element("home").Call("blur") })
+	listen(u.sound, "click", func(js.Value) {
+		u.audio.toggle()
+		u.sound.Call("setAttribute", "aria-pressed", strconv.FormatBool(u.audio.enabled))
+		u.sound.Call("blur")
+	})
+	listen(document, "visibilitychange", func(js.Value) {
+		if u.audio.enabled {
+			if document.Get("hidden").Bool() {
+				u.audio.ctx.Call("suspend")
+			} else {
+				u.audio.ctx.Call("resume")
+			}
+		}
+	})
+	return u
+}
+func (u *controls) update(face *cizici.Live, frame []float32, c *canvasInput) {
+	age, temp, tool, hidden := face.Status()
+	if age != u.lastAge {
+		u.age.Set("value", age)
+		element("ageText").Set("textContent", strconv.Itoa(int(math.Round(age))))
+		element("ageText").Get("style").Set("left", strconv.FormatFloat((age-8)/82*100, 'f', 2, 64)+"%")
+		u.lastAge = age
+	}
+	if temp != u.lastTemp {
+		u.temp.Set("value", temp)
+		element("tempText").Set("textContent", strconv.Itoa(int(temp))+"°")
+		element("tempText").Get("style").Set("bottom", strconv.FormatFloat((temp+15)/60*100, 'f', 2, 64)+"%")
+		u.lastTemp = temp
+	}
+	if tool != u.tool {
+		for i, b := range u.buttons {
+			b.Call("setAttribute", "aria-pressed", strconv.FormatBool(i+1 == tool))
+		}
+		u.tool = tool
+	}
+	if hidden != u.hidden {
+		u.bar.Set("hidden", hidden)
+		u.hidden = hidden
+	}
+	u.ring.Set("hidden", u.record || tool == 0)
+	if tool != 0 && !u.record {
+		style := u.ring.Get("style")
+		style.Set("left", strconv.FormatFloat(50+(float64(frame[44])-400)*50/c.halfX, 'f', 2, 64)+"%")
+		style.Set("top", strconv.FormatFloat(50+(float64(frame[45])-360)*50/c.halfY, 'f', 2, 64)+"%")
+	}
+	u.audio.update(frame)
+}
+
+// Filtered noise for water, air and the room. Nothing runs before opt-in.
+type sound struct {
+	ctx, source, tone, gain js.Value
+	enabled                 bool
+	last                    int
+}
+
+func (s *sound) toggle() {
+	if !s.ctx.Truthy() {
+		s.ctx = window.Get("AudioContext").New()
+		s.source = s.ctx.Call("createBufferSource")
+		buffer := s.ctx.Call("createBuffer", 1, 48000, 24000)
+		noise := make([]float32, 48000)
+		seed := uint32(4095)
+		for i := range noise {
+			seed = seed*1664525 + 1013904223
+			noise[i] = float32(seed)/2147483648 - 1
+		}
+		js.CopyBytesToJS(window.Get("Uint8Array").New(buffer.Call("getChannelData", 0).Get("buffer")), bytesOf(noise))
+		s.source.Set("buffer", buffer)
+		s.source.Set("loop", true)
+		s.tone = s.ctx.Call("createBiquadFilter")
+		s.tone.Set("type", "bandpass")
+		s.gain = s.ctx.Call("createGain")
+		s.gain.Get("gain").Set("value", 0)
+		s.source.Call("connect", s.tone)
+		s.tone.Call("connect", s.gain)
+		s.gain.Call("connect", s.ctx.Get("destination"))
+		s.source.Call("start")
+	}
+	s.enabled = !s.enabled
+	s.last = -1
+	if s.enabled {
+		s.ctx.Call("resume")
+	} else {
+		s.ctx.Call("suspend")
+	}
+}
+func (s *sound) update(v []float32) {
+	if !s.enabled {
+		return
+	}
+	mode := 0
+	if v[35] > 0 {
+		mode = 1
+	} else if v[71] > .13 {
+		mode = 2
+	} else if v[31] > 0 {
+		mode = 3
+	}
+	if mode == s.last {
+		return
+	}
+	now := s.ctx.Get("currentTime").Float()
+	s.tone.Get("frequency").Call("setTargetAtTime", []float64{230, 740, 3300, 530}[mode], now, .035)
+	s.gain.Get("gain").Call("setTargetAtTime", []float64{.014, .23, .082, .026}[mode], now, .07)
+	s.last = mode
+}
+
+func language(lang string) {
+	names := map[string][8]string{
+		"en": {"Age", "Temperature", "Home", "Sound", "Flashlight", "Water", "Hair dryer", "3D rain"},
+		"es": {"Edad", "Temperatura", "Inicio", "Sonido", "Linterna", "Agua", "Secador", "Lluvia 3D"},
+		"tr": {"Yaş", "Sıcaklık", "Başlangıç", "Ses", "Fener", "Su", "Fön", "3B yağmur"},
+		"ja": {"年齢", "室温", "視点を戻す", "サウンド", "懐中電灯", "水", "ドライヤー", "3Dの雨"},
+	}
+	labels, ok := names[lang]
+	if !ok {
+		return
+	}
+	document.Get("documentElement").Set("lang", lang)
+	for i, id := range []string{"age", "temp", "home", "sound", "tool1", "tool2", "tool3", "rain"} {
+		el := element(id)
+		el.Call("setAttribute", "aria-label", labels[i])
+		el.Set("title", labels[i])
+	}
+}

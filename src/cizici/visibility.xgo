@@ -1,0 +1,44 @@
+package cizici
+
+import "math"
+
+// giysi/yuzey.ts: gorunenDeri. Keep the original index buffer for strand bindings.
+func visibleSkin(m *Mesh) []uint32 {
+	var theta, phi [160]float64
+	var edge [361]float32
+	for i := range theta {
+		j := 3 * (6*160 + i)
+		x, y, z := float64(m.Shirt[0][j]), float64(m.Shirt[0][j+1])+230, float64(m.Shirt[0][j+2])+25
+		theta[i] = math.Acos(y / math.Sqrt(x*x+y*y+z*z))
+		phi[i] = math.Atan2(x, z)
+	}
+	for j := range edge {
+		a := float64(j-180) * rad
+		best := 9.0
+		for i, p := range phi {
+			d := math.Abs(p - a)
+			if d > math.Pi {
+				d = 2*math.Pi - d
+			}
+			if d < best {
+				best = d
+				edge[j] = float32(theta[i])
+			}
+		}
+	}
+	out := make([]uint32, 0, len(m.Index))
+	for t := 0; t < len(m.Index); t += 3 {
+		i := m.Index[t]
+		region := m.Region[i]
+		if region == 15 || region == 22 {
+			j := 3 * i
+			x, y, z := 1000*float64(m.Base[j]), 1000*float64(m.Base[j+1])+230, 1000*float64(m.Base[j+2])+25
+			az := int(math.Round(math.Atan2(x, z)/rad + 180))
+			if math.Acos(y/math.Sqrt(x*x+y*y+z*z)) > float64(edge[az]) {
+				continue
+			}
+		}
+		out = append(out, m.Index[t:t+3]...)
+	}
+	return out
+}

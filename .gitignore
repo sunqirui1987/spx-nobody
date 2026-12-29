@@ -1,0 +1,3 @@
+/.builds/
+xgo_autogen*.go
+.DS_Store

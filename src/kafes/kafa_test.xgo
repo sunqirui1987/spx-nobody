@@ -1,0 +1,24 @@
+package kafes
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"testing"
+)
+
+func TestReferenceTopology(t *testing.T) {
+	m := Build()
+	check := func(name string, data any, want string) {
+		h := sha256.New()
+		if err := binary.Write(h, binary.LittleEndian, data); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	check("index", m.Index, "00ae7566015b960b227203a43c7709e2cd10d25ed2922f3f8c3d4b976d5e81d4")
+	check("UV", m.UV, "5fb4a240afc7085149104598d1d9d23a9ae8973afeac2563fa5cde23fdbd058c")
+	check("seam", m.Seam, "d85af21cb96b7328158598b92a5507805c571bbbf37859d15562d65d98de168e")
+}

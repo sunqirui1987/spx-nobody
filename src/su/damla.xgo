@@ -1,0 +1,11 @@
+package su
+
+type Drop struct{ X, Y, VX, VY, Life float64 }
+
+func (d *Drop) Step(dt, height float64) bool {
+	d.Life -= dt
+	d.VY += dt * 420
+	d.X += d.VX * dt
+	d.Y += d.VY * dt
+	return d.Life > 0 && d.Y < height
+}

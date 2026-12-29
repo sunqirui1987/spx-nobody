@@ -1,0 +1,23 @@
+package su
+
+import "math"
+
+const Count = 34800
+
+// A deterministic 200 ml cylindrical lattice, in the local frame of the glass.
+func Glass() []float32 {
+	pitch := math.Cbrt(.0002 / Count)
+	out := make([]float32, 0, 4*Count)
+	for k := 0; len(out) < 4*Count; k++ {
+		for x := -16; x <= 16; x++ {
+			for y := -16; y <= 16; y++ {
+				if math.Hypot(float64(x), float64(y))*pitch > .0295 || len(out) >= 4*Count {
+					continue
+				}
+				hash := uint32(len(out))*1664525 + 1013904223
+				out = append(out, float32(float64(x)*pitch), float32(float64(y)*pitch), float32((float64(k)-20)*pitch), float32(hash)/4294967296)
+			}
+		}
+	}
+	return out
+}

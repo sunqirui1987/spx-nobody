@@ -1,0 +1,244 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/sozlesme"
+import "github.com/sunqirui1987/spx-nobody/src/sayfa"
+import "github.com/sunqirui1987/spx-nobody/src/alet/isi"
+import "github.com/sunqirui1987/spx-nobody/src/su"
+import "github.com/sunqirui1987/spx-nobody/src/fizik"
+import "github.com/sunqirui1987/spx-nobody/src/yas"
+import "math"
+
+const (
+	idle = iota
+	orbiting
+	pulling
+	using
+	aging
+	warming
+	selecting
+)
+const (
+	hand = iota
+	light
+	water
+	dryer
+)
+
+type Input = sozlesme.Input
+type Scene struct {
+	Age, Shown                                float64
+	speed, zoom, panX, panY                   float64
+	view                                      sayfa.Orbit
+	mode, tool, pressed                       int
+	hidden, hideKey, active                   bool
+	aim, last, anchor, offset, velocity, goal vec
+	temperature, brightness, wind, elapsed    float64
+	climate                                   isi.Thermal
+	drops                                     []su.Drop
+	seed                                      uint32
+}
+
+func (s *Surface) Reset() {
+	s.scene = Scene{climate: isi.New(), Age: 58, Shown: 58, zoom: 1, view: sayfa.Home(), temperature: 21, aim: vec{Width / 2, Height / 2, 0}}
+}
+func (s *Surface) Frame() {
+	a := &s.scene
+	s.Portrait(a.Age, a.view.Yaw, a.view.Pitch)
+	if !a.hidden {
+		s.Slider(a.Shown, a.mode == aging)
+		s.controls()
+	}
+}
+func (a *Scene) selectTool(t int) {
+	if a.tool == t {
+		a.tool = hand
+	} else {
+		a.tool = t
+	}
+}
+func (a *Scene) pan(dx, dy float64) {
+	a.panX = clamp(a.panX+dx, -.36*Width*(a.zoom-1), .36*Width*(a.zoom-1))
+	a.panY = clamp(a.panY+dy, -.43*Height*(a.zoom-1), .43*Height*(a.zoom-1))
+}
+func (s *Surface) pick(x, y float64) (vec, bool) {
+	if s.surfaceID == nil {
+		return s.pickMesh(x, y)
+	}
+	if x < 0 || y < 0 || x >= Width || y >= Height {
+		return vec{}, false
+	}
+	i := int(y)*Width + int(x)
+	if s.surfaceID[i] != 1 {
+		return vec{}, false
+	}
+	c := s.lens
+	d := c.ray(x, y)
+	return c.origin().plus(d.mul((s.depth[i]/Scale - 1.5) / d.dot(c.back))), true
+}
+func (s *Surface) begin(in Input) {
+	a := &s.scene
+	x, y := in.X, in.Y
+	a.last = vec{x, y, 0}
+	if !in.Rotate && !a.hidden && s.surfaceID != nil {
+		if math.Abs(y-(Height-33)) <= 22 && math.Abs(x-Width/2) <= 202 {
+			a.mode = aging
+			return
+		}
+		if math.Abs(x-42) <= 23 && math.Abs(y-Height/2) <= 134 {
+			a.mode = warming
+			return
+		}
+		for i := 1; i <= 3; i++ {
+			if math.Hypot(x-(Width-42), y-Height/2-56*float64(i-2)) < 24 {
+				a.selectTool(i)
+				a.mode = selecting
+				return
+			}
+		}
+	}
+	if !in.Rotate {
+		if a.tool != hand {
+			a.mode = using
+			return
+		}
+		if p, ok := s.pick(x, y); ok {
+			a.mode = pulling
+			a.anchor = p
+			a.offset = vec{}
+			a.velocity = vec{}
+			return
+		}
+	}
+	a.mode = orbiting
+	a.view.Grab()
+}
+func (s *Surface) Step(in Input, dt float64) bool {
+	a := &s.scene
+	if in.Reset {
+		s.Reset()
+		return true
+	}
+	dirty := false
+	if in.Home {
+		a.view = sayfa.Home()
+		a.zoom = 1
+		a.panX = 0
+		a.panY = 0
+		dirty = true
+	}
+	if in.Hide && !a.hideKey {
+		a.hidden = !a.hidden
+		dirty = true
+	}
+	a.hideKey = in.Hide
+	if in.Tool != 0 && in.Tool != a.pressed {
+		a.selectTool(in.Tool)
+		dirty = true
+	}
+	a.pressed = in.Tool
+	if in.Zoom != 0 {
+		prev := a.zoom
+		a.zoom = clamp(a.zoom*math.Exp(in.Zoom*dt*1.7), 1, 12.5)
+		a.pan((a.panX+Width/2-in.X)*(a.zoom/prev-1), (a.panY+Height/2-in.Y)*(a.zoom/prev-1))
+		dirty = true
+	}
+	if in.DX != 0 || in.DY != 0 {
+		dx, dy := in.DX*270*dt, in.DY*270*dt
+		if in.Shift || in.Space {
+			a.aim.x = clamp(a.aim.x+dx, 0, Width-1)
+			a.aim.y = clamp(a.aim.y+dy, 0, Height-1)
+		} else if a.zoom >= 1.92 {
+			a.pan(-dx, -dy)
+		} else {
+			a.view.Target[0] = clamp(a.view.Target[0]+dx*.18, -40, 40)
+			a.view.Target[1] = clamp(a.view.Target[1]-dy*.18, -15, 15)
+		}
+		dirty = true
+	}
+	if in.Left || in.Rotate {
+		if a.mode == idle {
+			s.begin(in)
+			dirty = true
+		}
+		dx, dy := in.X-a.last.x, in.Y-a.last.y
+		if dx != 0 || dy != 0 {
+			dirty = true
+		}
+		switch a.mode {
+		case aging:
+			a.Shown = clamp(8+(in.X-Width/2+190)*82/380, 8, 90)
+		case warming:
+			a.temperature = math.Round(clamp(15-(in.Y-Height/2)/4, -15, 45))
+		case using:
+			a.aim = vec{in.X, in.Y, 0}
+		case pulling:
+			c := s.lens
+			k := 1 / (Scale * c.zoom)
+			g := c.right.mul(dx * k).sub(c.up.mul(dy * k))
+			d := math.Sqrt(g.dot(g))
+			a.goal = g.mul(fizik.Grip(a.Age, d))
+		case orbiting:
+			if a.zoom >= 1.92 {
+				a.pan(dx, dy)
+			} else {
+				a.view.Drag(dx, -dy, dt)
+			}
+		}
+		if a.mode != pulling {
+			a.last = vec{in.X, in.Y, 0}
+		}
+	} else if a.mode != idle {
+		if a.mode == aging {
+			a.Shown = yas.Snap(a.Shown)
+		}
+		if a.mode == orbiting {
+			a.view.Release()
+		}
+		a.goal = vec{}
+		a.mode = idle
+		dirty = true
+	}
+	if a.view.Step(dt) {
+		dirty = true
+	}
+	target := yas.ModelAge(a.Shown)
+	if a.Age != target {
+		a.Age, a.speed = yas.Advance(a.Age, a.speed, target, dt)
+		dirty = true
+	}
+	if a.offset != a.goal || a.velocity != (vec{}) {
+		w := 32.0
+		if a.mode != pulling {
+			w = fizik.Recovery(a.Age)
+		}
+		d := a.offset.sub(a.goal)
+		j := a.velocity.plus(d.mul(w))
+		fade := math.Exp(-w * dt)
+		a.offset = a.goal.plus(d.plus(j.mul(dt)).mul(fade))
+		a.velocity = a.velocity.sub(j.mul(w * dt)).mul(fade)
+		if d.dot(d) < 1e-11 && a.velocity.dot(a.velocity) < 1e-8 {
+			a.offset = a.goal
+			a.velocity = vec{}
+		}
+		dirty = true
+	}
+	active := (a.mode == using || in.Space) && a.tool != hand
+	if a.active != active {
+		a.active = active
+		dirty = true
+	}
+	if a.advanceWeather(dt, s.surfaceID == nil) {
+		dirty = true
+	}
+	return dirty
+}
+func (s *Surface) deform() {
+	a := &s.scene
+	if a.offset == (vec{}) {
+		return
+	}
+	for i, p := range s.world {
+		v := p.sub(a.anchor)
+		s.world[i].add(a.offset.mul(fizik.Falloff(v.dot(v))))
+	}
+}

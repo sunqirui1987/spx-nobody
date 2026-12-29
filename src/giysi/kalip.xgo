@@ -1,0 +1,28 @@
+package giysi
+
+import "math"
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+
+// Each row expands from the neckline towards the shoulders. Coordinates in mm.
+func Pattern(child bool) []float32 {
+	grid := make([]float32, 160*37*3)
+	for row := 0; row <= 36; row++ {
+		t := float64(row)
+		r := 75 + 2.8*t + .125*t*t
+		for col := 0; col < 160; col++ {
+			a := (float64(col) - 8) * math.Pi / 80
+			z, x := math.Sincos(a)
+			front := ortak.Positive(z)
+			drop := 39*front*front + 15*z
+			y := -128 - 1.94*t - .047*t*t - drop*(1+.047*t) - .036*t*t*front
+			fold := (math.Sin(11*a+.12*t) + .6*math.Sin(23*a-.2*t)) * ortak.Smooth(4, 22, t)
+			v := [3]float64{x * (r + fold), y, -21 + z*(68+2.5*t+.01*t*t+fold)}
+			if child {
+				v = [3]float64{v[0] * .78, v[1]*.77 + 4, v[2] * .8}
+			}
+			j := 3 * (160*row + col)
+			grid[j], grid[j+1], grid[j+2] = float32(v[0]), float32(v[1]), float32(v[2])
+		}
+	}
+	return grid
+}

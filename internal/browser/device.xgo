@@ -1,0 +1,272 @@
+package browser
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"github.com/sunqirui1987/spx-nobody/src/sayfa"
+	"math"
+	"syscall/js"
+	"unsafe"
+)
+
+type object = map[string]any
+
+var window = js.Global()
+var document = window.Get("document")
+
+func element(id string) js.Value { return document.Call("getElementById", id) }
+func await(p js.Value) js.Value {
+	done := make(chan js.Value, 1)
+	success := js.FuncOf(func(_ js.Value, x []js.Value) any { done <- x[0]; return nil })
+	failure := js.FuncOf(func(_ js.Value, x []js.Value) any {
+		window.Get("console").Call("error", x[0])
+		done <- js.Null()
+		return nil
+	})
+	p.Call("then", success, failure)
+	value := <-done
+	success.Release()
+	failure.Release()
+
+	return value
+}
+
+type stage struct{ pipe, group js.Value }
+
+func (s stage) bind(pass js.Value) {
+	pass.Call("setPipeline", s.pipe)
+	pass.Call("setBindGroup", 0, s.group)
+}
+
+type renderer struct {
+	faceStages
+	liquidStages
+	quality                         sayfa.Quality
+	cameraDepth, lampDepth          stage
+	occlusion, shadow, occlusionTex js.Value
+	buffers                         []js.Value
+
+	device, queue, canvas, depth, params, bytes, indices js.Value
+	compute, background, mesh, hair, eyes, particles     stage
+	vertices, indexCount, hairs                          int
+	size                                                 [4]float32
+	depthTexture                                         js.Value
+	rainDepth, rainStep, rainPaint                       stage
+}
+
+const rainCount = cizici.RainCount
+
+func bytesOf(v []float32) []byte { return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), 4*len(v)) }
+func setup(g cizici.Geometry, c *canvasInput, light bool, programs string) *renderer {
+	gpu := window.Get("navigator").Get("gpu")
+	adapter := await(gpu.Call("requestAdapter", object{"powerPreference": "high-performance"}))
+	if !adapter.Truthy() {
+		panic("WebGPU adapter unavailable")
+	}
+	d := await(adapter.Call("requestDevice"))
+	if !d.Truthy() {
+		panic("WebGPU device unavailable")
+	}
+	format := gpu.Call("getPreferredCanvasFormat")
+	el := element("stage")
+	canvas := el.Call("getContext", "webgpu")
+	r := &renderer{device: d, queue: d.Get("queue"), canvas: canvas, vertices: len(g.Rest) / 40, indexCount: len(g.Index), hairs: len(g.Hair) / 8}
+	const storage = 128
+	const uniform = 64
+	const index = 16
+	const copyDst = 8
+	r.resize(c, light)
+	canvas.Call("configure", object{"device": d, "format": format, "alphaMode": "opaque"})
+	d.Call("pushErrorScope", "validation")
+	module := d.Call("createShaderModule", object{"code": programs})
+	buffer := func(size, usage int, data []byte) js.Value {
+		b := d.Call("createBuffer", object{"size": size, "usage": usage, "mappedAtCreation": len(data) > 0})
+		if len(data) > 0 {
+			js.CopyBytesToJS(window.Get("Uint8Array").New(b.Call("getMappedRange")), data)
+			b.Call("unmap")
+		}
+		return b
+	}
+	r.params = buffer(320, uniform|copyDst, nil)
+	r.bytes = window.Get("Uint8Array").New(320)
+	r.indices = buffer(4*r.indexCount, index, unsafe.Slice((*byte)(unsafe.Pointer(&g.Index[0])), 4*r.indexCount))
+	poses := buffer(4*len(g.Rest), storage, bytesOf(g.Rest))
+	points := buffer(64*r.vertices, storage, nil)
+
+	r.shadow = d.Call("createTexture", object{"size": []any{1024, 1024}, "format": "depth24plus", "usage": 20}).Call("createView")
+	r.buffers = make([]js.Value, 63)
+	r.buffers[0], r.buffers[1], r.buffers[2], r.buffers[3] = r.params, poses, points, points
+	r.buffers[5], r.buffers[6] = r.occlusion, r.shadow
+	r.buffers[60] = d.Call("createTexture", object{"size": []any{512, 512}, "format": "depth24plus", "usage": 20}).Call("createView")
+	r.buffers[61] = buffer(32*rainCount, storage, nil)
+	r.buffers[62] = r.buffers[61]
+	r.pixelBuffers(el.Get("width").Int(), el.Get("height").Int())
+	code := func(name string) object { return object{"module": module, "entryPoint": name} }
+	r.anatomySetup(module, buffer, code)
+	r.liquidSetup(buffer, code, format.String())
+	r.compute = r.makeStage(d.Call("createComputePipeline", object{"layout": "auto", "compute": code("deform")}), 0, 1, 2, 14, 15, 42, 43)
+	pipeline := func(vertex, fragment, topology string, transparent bool, bindings ...int) stage {
+		target := object{"format": format}
+		if transparent {
+			target["blend"] = object{"color": object{"srcFactor": "src-alpha", "dstFactor": "one-minus-src-alpha"}, "alpha": object{"srcFactor": "one", "dstFactor": "one-minus-src-alpha"}}
+		}
+		frag := code(fragment)
+		frag["targets"] = []any{target}
+		desc := object{"layout": "auto", "vertex": code(vertex), "fragment": frag, "primitive": object{"topology": topology}, "depthStencil": object{"format": "depth24plus", "depthCompare": "less", "depthWriteEnabled": !transparent}}
+		return r.makeStage(d.Call("createRenderPipeline", desc), bindings...)
+	}
+	r.background = pipeline("background", "backdrop", "triangle-strip", false, 0)
+	r.mesh = pipeline("skinVertex", "skinPixel", "triangle-list", false, 0, 1, 3, 5, 6, 19, 20, 21, 31)
+	depthStage := func(name string) stage {
+		pipe := d.Call("createRenderPipeline", object{"layout": "auto", "vertex": code(name), "depthStencil": object{"format": "depth24plus", "depthCompare": "less", "depthWriteEnabled": true}})
+		if name == "rainDepth" {
+			return r.makeStage(pipe, 3)
+		}
+		return r.makeStage(pipe, 0, 3)
+	}
+
+	r.lampDepth = depthStage("sunDepth")
+	r.rainDepth = depthStage("rainDepth")
+	r.rainStep = r.makeStage(d.Call("createComputePipeline", object{"layout": "auto", "compute": code("stepRain")}), 0, 60, 61)
+	r.rainPaint = pipeline("rainVertex", "rainPixel", "triangle-strip", true, 0, 62)
+	r.eyes = pipeline("eyes", "eyePixel", "triangle-strip", false, 0)
+	r.hair = pipeline("background", "compositeHair", "triangle-strip", true, 0, 25)
+	r.oral = pipeline("oralVertex", "oralPixel", "triangle-list", false, 0, 22, 23)
+	r.particles = pipeline("particle", "fleck", "triangle-strip", true, 0)
+	if err := await(d.Call("popErrorScope")); err.Truthy() {
+		panic(err.Get("message").String())
+	}
+	return r
+}
+func (r *renderer) draw(values []float32, raining bool) {
+	r.expressions(values)
+	copy(values[72:76], r.size[:])
+	showRain := r.Rain(values, raining)
+	js.CopyBytesToJS(r.bytes, bytesOf(values))
+	r.queue.Call("writeBuffer", r.params, 0, r.bytes)
+	e := r.device.Call("createCommandEncoder")
+	r.atlasPass(e, values[24:28])
+	if values[15] <= values[76]+.00001 {
+		e.Call("clearBuffer", r.buffers[14])
+		e.Call("clearBuffer", r.buffers[30])
+	}
+	compute := e.Call("beginComputePass")
+	r.advance(compute, float64(values[76]))
+	r.compute.bind(compute)
+	compute.Call("dispatchWorkgroups", (r.vertices+63)/64)
+	compute.Call("end")
+	depthPass := func(s stage, view js.Value) {
+		ds := object{"view": view, "depthLoadOp": "clear", "depthClearValue": 1, "depthStoreOp": "store"}
+		targets := []any{}
+		if view.Equal(r.occlusion) {
+			targets = append(targets, clearColor(r.buffers[29]))
+		}
+		p := e.Call("beginRenderPass", object{"colorAttachments": targets, "depthStencilAttachment": ds})
+		s.bind(p)
+		p.Call("setIndexBuffer", r.indices, "uint32")
+		p.Call("drawIndexed", r.indexCount)
+		p.Call("end")
+	}
+	depthPass(r.cameraDepth, r.occlusion)
+	depthPass(r.lampDepth, r.shadow)
+	if showRain {
+		depthPass(r.rainDepth, r.buffers[60])
+		weather := e.Call("beginComputePass")
+		r.rainStep.dispatch(weather, rainCount)
+		weather.Call("end")
+	}
+	e.Call("clearBuffer", r.buffers[24])
+	comb := e.Call("beginComputePass")
+	r.comb.dispatch(comb, r.hairs)
+	comb.Call("end")
+	view := r.canvas.Call("getCurrentTexture").Call("createView")
+	wet := values[79] > 0
+	display := view
+	if wet {
+		r.simulateWater(e, values)
+		display = r.buffers[34]
+	}
+	color := object{"view": display, "loadOp": "clear", "clearValue": []any{0, 0, 0, 1}, "storeOp": "store"}
+	depth := object{"view": r.depth, "depthLoadOp": "clear", "depthClearValue": 1, "depthStoreOp": "discard"}
+	pass := e.Call("beginRenderPass", object{"colorAttachments": []any{color}, "depthStencilAttachment": depth})
+	r.background.bind(pass)
+	pass.Call("draw", 4)
+	r.mesh.bind(pass)
+	pass.Call("setIndexBuffer", r.indices, "uint32")
+	pass.Call("drawIndexed", r.indexCount)
+	r.oral.bind(pass)
+	pass.Call("setIndexBuffer", r.oralIndex, "uint32")
+	pass.Call("drawIndexed", r.oralCount)
+	r.eyes.bind(pass)
+	pass.Call("draw", 4, 2)
+	r.hair.bind(pass)
+	pass.Call("draw", 4)
+	if values[47]+values[67] > 0 {
+		r.particles.bind(pass)
+		pass.Call("draw", 4, 128+int(values[47]*980))
+	}
+	if showRain {
+		r.rainPaint.bind(pass)
+		pass.Call("draw", 4, rainCount)
+	}
+	pass.Call("end")
+	if wet {
+		r.drawWater(e, view)
+	}
+	r.queue.Call("submit", []any{e.Call("finish")})
+}
+
+func (r *renderer) resize(c *canvasInput, light bool) {
+	el := element("stage")
+	rect := el.Call("getBoundingClientRect")
+	w, h := rect.Get("width").Float(), rect.Get("height").Float()
+	if w < 1 || h < 1 {
+		w, h = 800, 720
+	}
+	c.halfX, c.halfY = sayfa.ViewHalfSize(w, h)
+	pixels := r.quality.Pixels()
+	if light {
+		pixels = 620000
+	}
+	ratio := math.Min(math.Max(1.5, window.Get("devicePixelRatio").Float()), math.Sqrt(pixels/(w*h)))
+	if light {
+		ratio = math.Min(ratio, 1)
+	}
+	width, height := int(math.Round(w*ratio)), int(math.Round(h*ratio))
+	if r.depthTexture.Truthy() && el.Get("width").Int() == width && el.Get("height").Int() == height && r.size[2] == float32(c.halfX) && r.size[3] == float32(c.halfY) {
+		c.resize = false
+		return
+	}
+	el.Set("width", width)
+	el.Set("height", height)
+	r.size = [4]float32{float32(2 * c.halfX / float64(width)), float32(2 * c.halfY / float64(height)), float32(c.halfX), float32(c.halfY)}
+	if r.depthTexture.Truthy() {
+		r.depthTexture.Call("destroy")
+		r.occlusionTex.Call("destroy")
+	}
+	r.depthTexture = r.device.Call("createTexture", object{"size": []any{width, height}, "format": "depth24plus", "usage": 16})
+	r.depth = r.depthTexture.Call("createView")
+	r.occlusionTex = r.device.Call("createTexture", object{"size": []any{width, height}, "format": "depth24plus", "usage": 20})
+	r.occlusion = r.occlusionTex.Call("createView")
+	if r.mesh.pipe.Truthy() {
+		r.buffers[5] = r.occlusion
+		r.mesh = r.makeStage(r.mesh.pipe, 0, 1, 3, 5, 6, 19, 20, 21, 31)
+		r.pixelBuffers(width, height)
+		r.liquidSize(width, height)
+		r.comb = r.makeStage(r.comb.pipe, 0, 3, 4, 5, 24)
+		r.hair = r.makeStage(r.hair.pipe, 0, 25)
+	}
+	c.resize = false
+}
+
+func (r *renderer) makeStage(pipe js.Value, bindings ...int) stage {
+	entries := []any{}
+	for _, i := range bindings {
+		if i == 5 || i == 6 || i == 19 || i == 20 || i == 29 || (i >= 33 && i <= 35) || i == 60 {
+			entries = append(entries, object{"binding": i, "resource": r.buffers[i]})
+		} else {
+			entries = append(entries, object{"binding": i, "resource": object{"buffer": r.buffers[i]}})
+		}
+	}
+	group := r.device.Call("createBindGroup", object{"layout": pipe.Call("getBindGroupLayout", 0), "entries": entries})
+	return stage{pipe, group}
+}

@@ -1,0 +1,134 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+import "github.com/sunqirui1987/spx-nobody/src/yas"
+import "github.com/sunqirui1987/spx-nobody/src/hucre"
+import "math"
+
+func backdrop() []byte {
+	// cizici/temel.wgsl fonu, with the CPU display exposure.
+	p := make([]byte, 4*Width*Height)
+	for y := 0; y < Height; y++ {
+		for x := 0; x < Width; x++ {
+			u := (2*float64(x-Width/2)/Scale - .44) / .74
+			v := (2*float64(Height/2-y)/Scale + .144) / .50
+			a := 210 * math.Sqrt(.0164+.0309*math.Exp(-u*u-v*v))
+			t := 4 * (y*Width + x)
+			p[t], p[t+1], p[t+2], p[t+3] = byte(a*.974), byte(a), byte(a*1.06), 255
+		}
+	}
+	return p
+}
+func positive(x float64) float64         { return math.Max(0, x) }
+func eighth(x float64) float64           { x *= x; x *= x; return x * x }
+func (s *Surface) Draw(age, yaw float64) { s.Portrait(age, yaw, HomePitch) }
+func (s *Surface) Portrait(age, yaw, pitch float64) {
+	m := s.M
+	c := studio(yaw, pitch)
+	w := yas.Weights(age)
+	if s.scene.zoom >= 1 {
+		c.zoom = s.scene.zoom
+		c.panX = s.scene.panX
+		c.panY = s.scene.panY
+	}
+	s.lens = c
+	copy(s.Img.Pix, s.backdrop)
+	for i := range s.depth {
+		s.depth[i] = -1e6
+		s.surfaceID[i] = 0
+	}
+	yas.Morph(s.xyz, m.Base, m.Delta, m.Base, age)
+	for i := range s.world {
+		s.world[i] = vec{float64(s.xyz[3*i]), float64(s.xyz[3*i+1]), float64(s.xyz[3*i+2])}
+		s.n[i] = vec{}
+	}
+	s.deform()
+	for t := 0; t < len(m.Index); t += 3 {
+		a, b, d := m.Index[t], m.Index[t+1], m.Index[t+2]
+		n := s.world[b].sub(s.world[a]).cross(s.world[d].sub(s.world[a]))
+		s.n[m.Seam[a]].add(n)
+		s.n[m.Seam[b]].add(n)
+		s.n[m.Seam[d]].add(n)
+	}
+	h := c.key.plus(c.back).unit()
+	hr := c.rim.plus(c.back).unit()
+	for i, p := range s.world {
+		n := s.n[m.Seam[i]].unit()
+		s.normal[i] = n
+		q := c.project(p)
+		key := positive(.75*n.dot(c.key) + .25)
+		fill := positive(.68*n.dot(c.fill) + .32)
+		rim := positive(n.dot(c.rim)) * smooth(.112, .085, p.z)
+		// Broad softboxes, wrapped diffusion and a narrower reflection lobe.
+		l := .082 + .98*key + .13*fill + .14*rim
+		l *= 1 - .35*smooth(-.090, -.15, p.y)*smooth(.01, .055, p.z)
+		spec := eighth(positive(n.dot(h)))
+		spec = .064 * spec * spec * spec * spec
+		r := eighth(positive(n.dot(hr)))
+		spec += .26 * r * r * r * rim
+		brow := float64(m.Mask[0][i] + m.Mask[1][i])
+		hair := float64(m.Mask[2][i])
+		beard := float64(m.Mask[3][i] + m.Mask[4][i] + m.Mask[5][i])
+		mask := clamp(.23*brow+(.60-.32*w[3])*hair+.11*beard*(1-w[0]), 0, .83)
+		col := s.albedo[i]
+		l *= 1 - mask
+		spec *= 1 - mask
+		if m.Region[i] == 12 {
+			col = vec{col.x * .89, col.y * .65, col.z * .81}
+		}
+		if m.Region[i] == 18 || m.Region[i] == 3 {
+			l *= .87
+		}
+		if m.Region[i] >= 19 && m.Region[i] <= 21 {
+			spec = 0
+			l *= .5
+		}
+		s.Set(i, q.x, q.y, q.z, 1, col.x, col.y, col.z, l, spec, 328, 306, 314)
+	}
+
+	s.shirt(c, w)
+	s.render()
+	s.detail(age)
+	for eye := 0; eye < 2; eye++ {
+		var center [3]float64
+		for i, v := range w {
+			for j := range center {
+				center[j] += v * m.Eyes[i][eye][j]
+			}
+		}
+		s.eye(c, vec{center[0], center[1], center[2]}, eye, age, w)
+	}
+	s.fibres(c, w)
+	s.weather()
+}
+
+func hash(x uint32) float64 { return ortak.Hash(x) }
+func (s *Surface) detail(age float64) {
+	// Short-range occlusion under the brow, nostrils, lips and chin.
+	grain := 5 + 4*smooth(15, 55, age)
+	for y := 10; y < Height-10; y++ {
+		for x := 10; x < Width-10; x++ {
+			i := y*Width + x
+			material := s.surfaceID[i]
+			if material == 0 {
+				continue
+			}
+			px := s.Img.Pix[4*i:][:3]
+			f := 1.0
+			g := (hash(uint32(i)) - .5) * 4
+			if material == 1 {
+				d := s.depth[i]
+				sum := 0.0
+				for _, a := range [6]int{3, 3 * Width, 7, 7 * Width, 6*Width + 6, 6*Width - 6} {
+					u, v := s.depth[i-a]-d, s.depth[i+a]-d
+					sum += clamp((u+v)*.065, 0, 1)
+				}
+				f -= .073 * sum
+				g = hucre.Grain(i, x, y, Width, grain)
+			}
+			for j := 0; j < 3; j++ {
+				px[j] = channel(float64(px[j])*f + g)
+			}
+		}
+	}
+}

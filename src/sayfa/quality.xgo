@@ -1,0 +1,41 @@
+package sayfa
+
+// Change the pixel budget only after sustained slow frames. Do not count
+// the first frame, background-tab pauses, or a single missed refresh.
+type Quality struct {
+	level, count, late, stable int
+}
+
+func (q *Quality) Pixels() float64 {
+	return [4]float64{2200000, 1560000, 1050000, 680000}[q.level]
+}
+func (q *Quality) Sample(dt float64) bool {
+	if dt <= 0 || dt >= .1 {
+		return false
+	}
+	q.count++
+	if dt > .024 {
+		q.late++
+	}
+	if q.count < 48 {
+		return false
+	}
+	late := q.late
+	q.count, q.late = 0, 0
+	if late > 10 && q.level < 3 {
+		q.level++
+		q.stable = 0
+		return true
+	}
+	if late <= 1 && q.level > 0 {
+		q.stable++
+		if q.stable >= 8 {
+			q.level--
+			q.stable = 0
+			return true
+		}
+	} else {
+		q.stable = 0
+	}
+	return false
+}

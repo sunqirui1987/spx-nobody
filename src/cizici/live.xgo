@@ -1,0 +1,252 @@
+package cizici
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/alet/isi"
+	"github.com/sunqirui1987/spx-nobody/src/fizik"
+	"github.com/sunqirui1987/spx-nobody/src/goz"
+	"github.com/sunqirui1987/spx-nobody/src/sayfa"
+	"github.com/sunqirui1987/spx-nobody/src/yas"
+	"math"
+)
+
+// The four rest shapes, welded normals and strand bindings never cross the
+// WASM boundary again after upload. All positions are in metres.
+type Geometry struct {
+	Rest, Hair []float32
+	Index      []uint32
+}
+type Live struct {
+	*Surface
+	gaze, second, shift, pick2   vec
+	holding, wetLast, secondDown bool
+	wet, blink, react, nextBlink float64
+	waterSpot                    vec
+	splashTime, remaining, burst float64
+	uniform                      [80]float32
+}
+
+func NewLive(m *Mesh) (*Live, Geometry) {
+	return prepareLive(m, true)
+}
+func prepareLive(m *Mesh, bind bool) (*Live, Geometry) {
+	n := len(m.Region)
+	s := &Surface{M: m, albedo: make([]vec, n)}
+	s.Reset()
+	s.materials()
+	if bind {
+		s.bindHair(true)
+	}
+	g := Geometry{Index: s.indices(), Rest: make([]float32, 40*(n+len(s.cloth[0])))}
+	xyz := make([]float32, len(m.Base))
+	normals := make([]vec, n)
+	at := func(i uint32) vec {
+		q := xyz[3*i:]
+		return vec{float64(q[0]), float64(q[1]), float64(q[2])}
+	}
+	put := func(i, k int, v vec, w float64) {
+		q := g.Rest[40*i+4*k:]
+		q[0], q[1], q[2], q[3] = float32(v.x), float32(v.y), float32(v.z), float32(w)
+	}
+	for k, age := range [4]float64{8, 24, 58, 90} {
+		yas.Morph(xyz, m.Base, m.Delta, m.Base, age)
+		for i := range normals {
+			normals[i] = vec{}
+		}
+		for t := 0; t < len(m.Index); t += 3 {
+			a, b, c := m.Index[t], m.Index[t+1], m.Index[t+2]
+			u := at(a)
+			v := at(b).sub(u).cross(at(c).sub(u))
+			normals[m.Seam[a]].add(v)
+			normals[m.Seam[b]].add(v)
+			normals[m.Seam[c]].add(v)
+		}
+		for i := range m.Region {
+			put(i, k, at(uint32(i)), 0)
+			put(i, 4+k, normals[m.Seam[i]].unit(), 0)
+		}
+		for i, p := range s.cloth[0] {
+			if k == 0 {
+				p = s.cloth[1][i]
+			}
+			v := p.pos.plus(p.normal.mul(.0005))
+			if k == 1 {
+				v = v.mul(.95).plus(vec{0, .007, -.002})
+			}
+			if k == 3 {
+				v.y += .016
+			}
+			put(n+i, k, v, 0)
+			put(n+i, 4+k, p.normal, 0)
+			put(n+i, 8, vec{.092, .088, .101}.mul(p.edge), -1)
+		}
+	}
+	for i, r := range m.Region {
+		put(i, 8, s.albedo[i], float64(r))
+		put(i, 9, vec{float64(m.Mask[0][i] + m.Mask[1][i]), float64(m.Mask[2][i]), float64(m.Mask[3][i] + m.Mask[4][i] + m.Mask[5][i])}, 0)
+	}
+	g.Hair = make([]float32, 0, 8*len(s.strand[0]))
+	for _, q := range s.strand[0] {
+		g.Hair = append(g.Hair, float32(q.i), float32(q.j), float32(q.k), float32(q.kind), float32(q.u), float32(q.v), float32(q.length), float32(q.seed))
+	}
+	s.cloth = [2][]fabricPoint{}
+	s.strand = [2][]strand{}
+	s.albedo = nil
+	s.lens = studio(HomeYaw, HomePitch)
+	return &Live{Surface: s, nextBlink: 2.3}, g
+}
+
+// Only on pointer-down, find the nearest visible sample inside a small
+// cone around the camera ray. This avoids waiting for a GPU readback.
+func (s *Surface) pickMesh(x, y float64) (vec, bool) {
+	m, c := s.M, s.lens
+	w := yas.Weights(s.scene.Age)
+	o, d := c.origin(), c.ray(x, y)
+	best := 2.
+	point := vec{}
+	count := len(m.Base)
+	for i, r := range m.Region {
+		if r == 15 || r == 22 {
+			continue
+		}
+		var v [3]float64
+		for k := range v {
+			j := 3*i + k
+			v[k] = float64(m.Base[j]) + w[0]*float64(m.Delta[j]) + w[1]*float64(m.Delta[count+j]) + w[3]*float64(m.Delta[2*count+j])
+		}
+		p := vec{v[0], v[1], v[2]}
+		u := p.sub(o)
+		t := u.dot(d)
+		rr := u.dot(u) - t*t
+		if rr < .000025 && t+rr*850 < best {
+			best = t + rr*850
+			point = p
+			if s.referenceGrip {
+				point = m.position(uint32(i))
+			}
+		}
+	}
+	return point, best < 2
+}
+func (l *Live) SetAge(y float64, initial bool) {
+	l.scene.Shown = clamp(y, 8, 90)
+	if initial {
+		l.scene.Age = yas.ModelAge(l.scene.Shown)
+	}
+}
+func (l *Live) Temperature(t float64) { l.scene.temperature = clamp(t, -15, 45) }
+func (l *Live) Status() (float64, float64, int, bool) {
+	s := &l.scene
+	return s.Shown, s.temperature, s.tool, s.hidden
+}
+func (l *Live) Second(x, y float64, down bool, dt float64) {
+	dest := vec{}
+	if down && !l.secondDown {
+		l.pick2, l.holding = l.pickMesh(x, y)
+		l.second = vec{x, y, 0}
+	}
+	l.secondDown = down
+	if !down {
+		l.holding = false
+	}
+	if l.holding {
+		c := l.lens
+		v := c.right.mul(x - l.second.x).sub(c.up.mul(y - l.second.y)).mul(1 / (Scale * c.zoom))
+		dest = v.mul(fizik.Grip(l.scene.Age, math.Sqrt(v.dot(v))))
+	}
+	l.shift = mix3(l.shift, dest, 1-math.Exp(-dt*19))
+}
+func (l *Live) Tick(in Input, dt float64) []float32 {
+	a := &l.scene
+	if in.Reset {
+		l.wet = 0
+		l.remaining = 0
+		l.react = 0
+		l.blink = 0
+		l.nextBlink = 2.3
+		l.shift = vec{}
+	}
+	if !in.Space && !in.Shift && a.mode != using {
+		a.aim = vec{in.X, in.Y, 0}
+	}
+	l.Step(in, dt)
+	t := a.elapsed
+	v := a.climate.Signal
+	splash := a.tool == water && a.active
+	l.remaining = math.Max(0, l.remaining-dt)
+	l.uniform[78] = 0
+	if splash {
+		l.wet = 1
+		if !l.wetLast {
+			l.react = 1
+		}
+		if !l.wetLast || t-l.splashTime > .82 {
+			l.burst++
+			l.uniform[78] = 1
+			l.splashTime = t
+			l.remaining = 5.3
+			c := l.lens
+			l.waterSpot = c.focus.plus(c.right.mul((a.aim.x - Width/2 - a.panX) / (Scale * a.zoom))).sub(c.up.mul((a.aim.y - Height/2 - a.panY) / (Scale * a.zoom)))
+		}
+	} else {
+		l.wet = math.Max(0, l.wet-dt*(.095+.85*a.wind))
+	}
+	l.wetLast = splash
+	l.react *= math.Exp(-dt * 3)
+	if t >= l.nextBlink {
+		l.blink = .19
+		l.nextBlink = t + 2.1 + 3.4*hash(uint32(t*714))
+	}
+	l.blink = math.Max(0, l.blink-dt)
+	shut := math.Sin(math.Pi * l.blink / .19)
+	shut = math.Max(shut, math.Min(1, l.react*2.2))
+	shut = math.Max(shut, .45*a.brightness+.28*a.wind)
+	if splash {
+		shut = 1
+	}
+	if a.mode == pulling && a.anchor.y > .002 && a.anchor.y < .029 && math.Abs(a.anchor.x) < .05 {
+		shut = 1
+	}
+	l.gaze = mix3(l.gaze, vec{clamp((in.X-400)/1200, -.27, .27), clamp((360-in.Y)/1200, -.2, .2), 0}, 1-math.Exp(-dt*11))
+	yaw := a.view.Yaw + .46*math.Sin(t*1.37) + .35*math.Sin(t*43)*v[isi.Shiver]
+	c := studio(yaw, a.view.Pitch+.32*math.Sin(t*1.83)+l.react*3)
+	c.zoom, c.panX, c.panY = a.zoom, a.panX, a.panY
+	l.lens = c
+	put := func(i int, p vec, w float64) {
+		u := l.uniform[4*i:]
+		u[0], u[1], u[2], u[3] = float32(p.x), float32(p.y), float32(p.z), float32(w)
+	}
+	put(0, c.right, c.panX)
+	put(1, c.up, c.panY)
+	put(2, c.back, c.zoom)
+	put(3, c.key, t)
+	put(4, c.fill, a.Age)
+	put(5, c.rim, shut)
+	w := yas.Weights(a.Age)
+	put(6, vec{w[0], w[1], w[2]}, w[3])
+	put(7, a.anchor, a.brightness)
+	put(8, a.offset, a.wind)
+	put(9, l.pick2, l.wet)
+	put(10, l.shift, l.react)
+	put(11, a.aim, v[isi.Snow])
+	put(12, vec{v[isi.Flush], v[isi.Pale], v[isi.Nose]}, v[isi.Sweat])
+	put(13, l.gaze, goz.PupilRadius(a.Age)*(1-.38*a.brightness))
+	for i := 0; i < 2; i++ {
+		var p vec
+		for j, k := range w {
+			q := l.M.Eyes[j][i]
+			p.add(vec{q[0], q[1], q[2]}.mul(k))
+		}
+		put(14+i, p, 0)
+	}
+	put(16, vec{l.waterSpot.x, l.waterSpot.y, l.splashTime}, v[isi.Mist])
+	l.uniform[76], l.uniform[77], l.uniform[79] = float32(dt), float32(l.burst), float32(l.remaining)
+	put(17, vec{v[isi.Shiver], v[isi.Breathing], v[isi.Moisture]}, l.react)
+	return l.uniform[:]
+}
+
+func (l *Live) ToggleTool(t int) { l.scene.selectTool(t) }
+func (l *Live) Home() {
+	l.scene.view = sayfa.Home()
+	l.scene.zoom = 1
+	l.scene.panX, l.scene.panY = 0, 0
+}

@@ -1,0 +1,90 @@
+package cizici
+
+import (
+	"math"
+	"testing"
+)
+
+func TestLivePortrait(t *testing.T) {
+	face, g := NewLive(NewMesh())
+	if len(g.Rest)%40 != 0 || len(g.Hair)%8 != 0 || len(g.Hair) == 0 {
+		t.Fatal("invalid GPU storage layout")
+	}
+	for _, v := range g.Rest {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatal("invalid rest shape")
+		}
+	}
+	for _, i := range g.Index {
+		if int(i) >= len(g.Rest)/40 {
+			t.Fatal("invalid triangle index")
+		}
+	}
+	for i := 0; i < len(g.Hair); i += 8 {
+		for _, v := range g.Hair[i : i+3] {
+			if int(v) >= len(face.M.Region) {
+				t.Fatal("unbound strand")
+			}
+		}
+	}
+	dt := 1. / 60
+	neutral := Input{X: 400, Y: 360}
+	for i, age := range []float64{8, 24, 58, 90} {
+		face.SetAge(age, true)
+		u := face.Tick(neutral, dt)
+		if len(u) != 80 || u[24+i] != 1 {
+			t.Fatalf("wrong age weight at %.0f", age)
+		}
+	}
+	face.SetAge(58, true)
+	face.Tick(neutral, dt)
+	if _, ok := face.pickMesh(0, 0); ok {
+		t.Fatal("background grabs skin")
+	}
+	face.Tick(Input{X: 332, Y: 375, Left: true}, dt)
+	face.Second(450, 375, true, dt)
+	for i := 0; i < 15; i++ {
+		face.Second(500, 375, true, dt)
+		face.Tick(Input{X: 292, Y: 375, Left: true}, dt)
+	}
+	if face.scene.offset.x >= -.005 || face.shift.x <= .005 {
+		t.Fatal("two grips must move independently")
+	}
+	for i := 0; i < 90; i++ {
+		face.Second(0, 0, false, dt)
+		face.Tick(neutral, dt)
+	}
+	if face.scene.offset.dot(face.scene.offset) > 1e-8 || face.shift.dot(face.shift) > 1e-8 {
+		t.Fatal("grip failed to release")
+	}
+	u := face.Tick(Input{Tool: water, Space: true}, dt)
+	if u[78] != 1 || u[79] <= 0 || u[23] != 1 {
+		t.Fatal("missing water burst or blink")
+	}
+	u = face.Tick(neutral, dt)
+	if u[78] != 0 || u[39] <= 0 {
+		t.Fatal("wetness should persist after splashing")
+	}
+	face.Tick(Input{Tool: dryer, Space: true}, dt)
+	for i := 0; i < 100; i++ {
+		u = face.Tick(Input{Space: true}, dt)
+	}
+	if u[39] != 0 || u[35] != 1 {
+		t.Fatal("dryer did not evaporate water")
+	}
+	face.Temperature(-15)
+	for i := 0; i < 420; i++ {
+		u = face.Tick(neutral, dt)
+	}
+	if u[47] <= 0 || u[67] <= 0 {
+		t.Fatal("missing snow or cold breath")
+	}
+	face.Tick(Input{Reset: true}, dt)
+	face.Temperature(45)
+	for i := 0; i < 420; i++ {
+		u = face.Tick(neutral, dt)
+	}
+	if u[51] <= 0 || u[47] != 0 {
+		t.Fatal("missing sweat or lingering snow")
+	}
+}

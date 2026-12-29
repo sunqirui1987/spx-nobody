@@ -1,0 +1,130 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+import (
+	"image"
+	"image/png"
+	"math"
+	"os"
+)
+
+const Width = ortak.Width
+const Height = ortak.Height
+
+type vec struct{ x, y, z float64 }
+
+func (a vec) sub(b vec) vec   { return vec{a.x - b.x, a.y - b.y, a.z - b.z} }
+func (a vec) cross(b vec) vec { return vec{a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x} }
+func (a *vec) add(b vec)      { a.x += b.x; a.y += b.y; a.z += b.z }
+func (a vec) unit() vec {
+	v := 1 / math.Sqrt(a.x*a.x+a.y*a.y+a.z*a.z+1e-30)
+	return vec{a.x * v, a.y * v, a.z * v}
+}
+func clamp(x, lo, hi float64) float64 { return math.Max(lo, math.Min(x, hi)) }
+func channel(x float64) byte          { return byte(clamp(x, 0, 255)) }
+
+type Surface struct {
+	referenceGrip            bool
+	scene                    Scene
+	lens                     camera
+	M                        *Mesh
+	Img                      *image.RGBA
+	depth                    []float64
+	xyz                      []float32
+	n, albedo, world, normal []vec
+	backdrop                 []byte
+	cloth                    [2][]fabricPoint
+	strand                   [2][]strand
+	surfaceID                []byte
+	*ortak.Batch
+}
+
+func NewSurface(m *Mesh) *Surface {
+	n := len(m.Region)
+	s := &Surface{M: m, Img: image.NewRGBA(image.Rect(0, 0, Width, Height)), depth: make([]float64, Width*Height), xyz: make([]float32, 3*n), n: make([]vec, n), albedo: make([]vec, n)}
+	s.world = make([]vec, n)
+	s.normal = make([]vec, n)
+	s.surfaceID = make([]byte, Width*Height)
+	s.backdrop = backdrop()
+
+	s.materials()
+	s.bindHair(false)
+	indices := s.indices()
+	s.Batch = ortak.NewBatch(n+len(s.cloth[0]), indices)
+	return s
+}
+func (s *Surface) Save(path string) {
+	f, e := os.Create(path)
+	if e != nil {
+		panic(e)
+	}
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(f, s.Img); err != nil {
+		panic(err)
+	}
+	if err := f.Close(); err != nil {
+		panic(err)
+	}
+}
+
+func (s *Surface) render() {
+	s.Batch.Render()
+	for i := range s.depth {
+		p := s.Pixels[4*i:]
+		if p[3] == 0 {
+			continue
+		}
+		id := byte(p[3]/2048 + .5)
+		s.surfaceID[i] = id
+		s.depth[i] = float64(p[3]) - 2048*float64(id)
+		for j := 0; j < 3; j++ {
+			s.Img.Pix[4*i+j] = channel(float64(p[j]))
+		}
+	}
+}
+
+func (s *Surface) materials() {
+	m := s.M
+	lut := newSkinLUT()
+	for i, r := range m.Region {
+		u, v := float64(m.UV[2*i]), float64(m.UV[2*i+1])
+		a, b := m.Color[0].Sample(u, v)
+		c, d := m.Color[1].Sample(u, v)
+		mel, blood, oxygen := .020*a*c, .023*b*d, .75
+		switch r {
+		case 12:
+			mel *= 1.25
+			blood *= 1.55
+			oxygen = .88
+		case 16, 18:
+			blood *= 1.36
+		case 3, 4:
+			mel *= 1.12
+			blood *= 1.2
+		}
+		col := lut.sample(mel, blood, oxygen)
+		if r >= 19 && r <= 21 {
+			col = vec{.065, .013, .011}
+		}
+		s.albedo[i] = col
+
+	}
+	for i := range m.Shirt {
+		s.cloth[i] = sew(m.Shirt[i])
+	}
+}
+
+func (s *Surface) indices() []uint32 {
+	m := s.M
+	n := len(m.Region)
+	indices := visibleSkin(m)
+	for i := columns; i < len(s.cloth[0]); i++ {
+		j := i + 1
+		if j%columns == 0 {
+			j -= columns
+		}
+		a, b := uint32(n+i), uint32(n+j)
+		indices = append(indices, a, b, a-columns, b, b-columns, a-columns)
+	}
+	return indices
+}

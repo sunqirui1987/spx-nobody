@@ -1,0 +1,68 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/sayfa"
+import "math"
+
+const rad = math.Pi / 180
+const HomeYaw = sayfa.HomeYaw
+const HomePitch = sayfa.HomePitch
+const Scale = Height / .385
+
+func (a vec) mul(k float64) vec      { return vec{a.x * k, a.y * k, a.z * k} }
+func (a vec) plus(b vec) vec         { return vec{a.x + b.x, a.y + b.y, a.z + b.z} }
+func (a vec) dot(b vec) float64      { return a.x*b.x + a.y*b.y + a.z*b.z }
+func mix3(a, b vec, t float64) vec   { return a.plus(b.sub(a).mul(t)) }
+func smooth(a, b, x float64) float64 { t := clamp((x-a)/(b-a), 0, 1); return t * t * (3 - 2*t) }
+
+// sayfa/kamera.ts: bakan, yeri. Metres in world space, pixels on the surface.
+type camera struct {
+	zoom, panX, panY       float64
+	right, up, back, focus vec
+	key, fill, rim         vec
+	lamps                  [3]softbox
+}
+type softbox struct {
+	center, u, v, d vec
+	power, siper    float64
+}
+
+var studioTarget = vec{0, -.01, .05}
+
+func studio(yaw, pitch float64) camera {
+	sy, cy := math.Sincos(yaw * rad)
+	sp, cp := math.Sincos(pitch * rad)
+	c := camera{zoom: 1, right: vec{cy, 0, -sy}, up: vec{-sy * sp, cp, -cy * sp}, back: vec{sy * cp, sp, cy * cp}, focus: vec{-.004, -.018, .03}}
+	// cizici/studyo.ts: HEYKEL, kutu, don.
+	lamp := func(y, p, dy, dp, distance, w, h, power float64) softbox {
+		s, z := math.Sincos(y * rad)
+		u, v := math.Sincos(p * rad)
+		a, b := math.Sincos(dy * rad)
+		d, e := math.Sincos(dp * rad)
+		rot := func(p vec) vec { q := p.z*e - p.y*d; return vec{p.x*b + q*a, p.y*e + p.z*d, q*b - p.x*a} }
+		dir := vec{s * v, u, z * v}
+		right := vec{z, 0, -s}
+		return softbox{center: studioTarget.plus(rot(dir).mul(distance)), u: rot(right).mul(w / 2), v: rot(dir.cross(right)).mul(h / 2), d: rot(dir), power: power}
+	}
+	side := .825*yaw + .35*math.Min(0, yaw+60)
+	if yaw > 0 {
+		side = yaw - 20*math.Min(1, yaw/30)
+	}
+	c.lamps = [3]softbox{lamp(-44, 43, .8*yaw, .2*pitch, 1.3, 1.25, 2.1, 1), lamp(87, 15, .85*yaw, .5*pitch, 1.7, 3.6, 2.4, .13), lamp(129, 27, side, pitch, 1.4, .3, 1.4, .14)}
+	c.lamps[2].siper = .052 + .0008*math.Max(0, -yaw)
+	c.key, c.fill, c.rim = c.lamps[0].d, c.lamps[1].d, c.lamps[2].d
+	return c
+}
+func (c camera) origin() vec { return c.focus.plus(c.back.mul(1.5)) }
+func (c camera) ray(x, y float64) vec {
+	return c.back.mul(-1).plus(c.right.mul((x - Width/2 - c.panX) / (Scale * 1.5 * c.zoom))).plus(c.up.mul((Height/2 - y + c.panY) / (Scale * 1.5 * c.zoom))).unit()
+}
+func (c camera) project(p vec) vec {
+	q := p.sub(c.focus)
+	z := q.dot(c.back)
+	a := c.zoom * Scale * 1.5 / (1.5 - z)
+	return vec{Width/2 + c.panX + q.dot(c.right)*a, Height/2 + c.panY - q.dot(c.up)*a, z * Scale}
+}
+func Project(x, y, z, yaw, pitch float64) (float64, float64) {
+	p := studio(yaw, pitch).project(vec{x, y, z})
+	return p.x, p.y
+}

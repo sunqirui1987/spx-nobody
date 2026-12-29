@@ -1,0 +1,46 @@
+package sayfa
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/sozlesme"
+	"math"
+)
+
+func ReadInput(x, y float64, buttons int, keys map[string]bool, wheel *float64, dt float64) sozlesme.Input {
+	input := sozlesme.Input{
+		X: x, Y: y, Left: buttons&1 != 0, Rotate: buttons&6 != 0,
+		Reset: keys["KeyR"], Home: keys["Home"] || keys["Digit0"],
+		Shift: keys["ShiftLeft"] || keys["ShiftRight"], Space: keys["Space"], Hide: keys["KeyH"],
+	}
+	switch {
+	case keys["Digit3"]:
+		input.Tool = 3
+	case keys["Digit2"]:
+		input.Tool = 2
+	case keys["Digit1"]:
+		input.Tool = 1
+	}
+	input.DX = direction(keys["ArrowRight"], keys["ArrowLeft"])
+	input.DY = direction(keys["ArrowDown"], keys["ArrowUp"])
+	input.Zoom = direction(keys["Equal"], keys["Minus"])
+	if *wheel != 0 && dt > 0 {
+		input.Zoom += math.Max(-.4, math.Min(.4, *wheel*.001)) / dt
+		*wheel = 0
+	}
+	return input
+}
+
+func direction(increase, decrease bool) float64 {
+	var value float64
+	if increase {
+		value++
+	}
+	if decrease {
+		value--
+	}
+	return value
+}
+
+func ViewHalfSize(width, height float64) (float64, float64) {
+	units := math.Max(720/height, 480/width)
+	return width * units / 2, height * units / 2
+}

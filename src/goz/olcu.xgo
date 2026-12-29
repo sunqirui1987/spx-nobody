@@ -1,0 +1,19 @@
+package goz
+
+import "math"
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+
+// goz/olcu.ts and goz/goz.wgsl. Optical calculations use millimetres.
+const ScleraRadius = 11.6
+const CorneaTop = 12.6
+const CorneaRadius = 7.8
+const CorneaShape = .8
+const IrisRadius = 5.9
+const IrisAspect = 11.3 / 11.8
+const CorneaIndex = 1.336
+
+func PupilRadius(age float64) float64 {
+	p := math.Pow(60000.0/846, .41)
+	base := 7.75 - 5.75*p/(p+2)
+	return (base + (age-28.58)*(.02132-.009562*base) + .0025*ortak.Positive(age-58) - .0068*ortak.Clamp(58-age, 0, 40)) / 2
+}

@@ -1,0 +1,36 @@
+package kil
+
+import "math"
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+
+// All masks use the same anatomical coordinates, in millimetres.
+func Growth(mask [6][]float32, i int, region byte, px, y, z float64) {
+	x := math.Abs(px)
+	if region == 16 || region >= 19 {
+		return
+	}
+	line := 98 - 12*ortak.Smooth(18, 46, x) - 25*ortak.Smooth(44, 60, x)
+	scalp := ortak.Smooth(line-3, line+5, y)
+	if z < 4 {
+		scalp = ortak.Smooth(-60, -46, y+.12*ortak.Positive(x-40)) * ortak.Smooth(-18, -26, z-.12*y)
+	} else if x > 57 {
+		scalp = ortak.Smooth(20, 30, y) * ortak.Smooth(9, 1, z-(y-20)*1.25)
+	}
+	mask[2][i] = float32(scalp)
+	if z < 5 {
+		return
+	}
+	brow := 0
+	if px < 0 {
+		brow = 1
+	}
+	height := 39 - .012*(x-32)*(x-32)
+	mask[brow][i] = float32(ortak.Smooth(9, 15, x) * ortak.Smooth(56, 47, x) * ortak.Smooth(5, 2, math.Abs(y-height)) * ortak.Smooth(60, 72, z))
+	if region == 12 || region == 18 {
+		return
+	}
+	lip := ortak.Smooth(20, 18, x-.55*ortak.Positive(-30-y)) * ortak.Smooth(-55, -53, y) * ortak.Smooth(-31, -34, y+.1*x)
+	chin := ortak.Smooth(-60, -64, y+.04*x) * ortak.Smooth(36, 28, x) * ortak.Smooth(-103, -96, y) * ortak.Smooth(58, 66, z)
+	cheek := ortak.Smooth(-24, -41, y+.42*(62-x)) * ortak.Smooth(23, 36, x) * ortak.Smooth(-100, -88, y-.4*ortak.Positive(60-z)) * (1 - chin) * (1 - lip) * ortak.Smooth(0, 14, z)
+	mask[3][i], mask[4][i], mask[5][i] = float32(lip), float32(chin), float32(cheek)
+}

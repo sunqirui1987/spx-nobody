@@ -1,0 +1,70 @@
+package sayfa
+
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+import "github.com/sunqirui1987/spx-nobody/src/sozlesme"
+import "math"
+
+const HomeYaw = 16.0
+const HomePitch = 3.0
+const rad = math.Pi / 180
+
+// sayfa/kamera.ts: KameraKolu at the home lens distance. Angles are degrees.
+type Orbit struct {
+	Yaw, Pitch                  float64
+	Target, velocity, dragSpeed [2]float64
+	held                        bool
+}
+
+func Home() Orbit {
+	return Orbit{Yaw: HomeYaw, Pitch: HomePitch, Target: [2]float64{HomeYaw, HomePitch}}
+}
+func (o *Orbit) Grab() {
+	o.held = true
+	o.Target = [2]float64{o.Yaw, o.Pitch}
+	o.dragSpeed = [2]float64{}
+}
+func (o *Orbit) Drag(dx, dy, dt float64) {
+	m := -.385 / sozlesme.Height / .1 / rad
+	f := 1 - math.Exp(-dt/.05)
+	for j, d := range [2]float64{dx * m, dy * m} {
+		limit := [2]float64{120, 75}[j]
+		o.Target[j] = ortak.Clamp(o.Target[j]+d, -limit, limit)
+		o.dragSpeed[j] += (d/math.Max(dt, .001) - o.dragSpeed[j]) * f
+	}
+}
+func (o *Orbit) Release() {
+	o.held = false
+	for j, v := range o.dragSpeed {
+		limit, extra := [2]float64{40, 15}[j], [2]float64{30, 12}[j]
+		o.Target[j] = ortak.Clamp(o.Target[j]+ortak.Clamp(v*.22, -extra, extra), -limit, limit)
+	}
+}
+func (o *Orbit) Step(dt float64) bool {
+	w := 9.0
+	if o.held {
+		w = 34
+	}
+	changed := false
+	for i, p := range [2]*float64{&o.Yaw, &o.Pitch} {
+		limit, margin := [2]float64{40, 15}[i], [2]float64{14, 7}[i]
+		t := o.Target[i]
+		if e := math.Abs(t) - limit; e > 0 {
+			t = math.Copysign(limit+margin*(1-1/(1+e/margin)), t)
+		}
+		d := *p - t
+		v := o.velocity[i]
+		j := v + w*d
+		decay := math.Exp(-w * dt)
+		x := t + (d+j*dt)*decay
+		o.velocity[i] = (v - w*j*dt) * decay
+		if math.Abs(x-t) < .003 && math.Abs(o.velocity[i]) < .06 {
+			x = t
+			o.velocity[i] = 0
+		}
+		if x != *p {
+			changed = true
+			*p = x
+		}
+	}
+	return changed
+}

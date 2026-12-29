@@ -1,0 +1,132 @@
+package kafes
+
+import "math"
+
+type edge struct {
+	a, b, f, g int
+	sharp      float32
+}
+type subdivision struct {
+	n, offset       int
+	edges           []edge
+	faces, children [][4]int
+	sharp           map[[2]int]float32
+}
+
+func divide(n int, faces [][4]int, sharp map[[2]int]float32) *subdivision {
+	d := &subdivision{n: n, faces: faces, sharp: make(map[[2]int]float32)}
+	lookup := make(map[[2]int]int, 2*len(faces))
+	sides := make([][4]int, len(faces))
+	d.edges = make([]edge, 0, 2*len(faces))
+	for f, q := range faces {
+		for j, a := range q {
+			key := edgeKey(a, q[(j+1)%4])
+			k, found := lookup[key]
+			if !found {
+				k = len(d.edges)
+				lookup[key] = k
+				d.edges = append(d.edges, edge{key[0], key[1], f, -1, sharp[key]})
+			} else {
+				d.edges[k].g = f
+			}
+			sides[f][j] = n + k
+		}
+	}
+	for i, e := range d.edges {
+		if e.g < 0 {
+			d.edges[i].sharp = 9
+		} else if e.sharp > 1 {
+			d.sharp[edgeKey(e.a, n+i)] = e.sharp - 1
+			d.sharp[edgeKey(e.b, n+i)] = e.sharp - 1
+		}
+	}
+	d.offset = n + len(d.edges)
+	d.children = make([][4]int, 0, 4*len(faces))
+	for i, q := range faces {
+		z, e := d.offset+i, sides[i]
+		d.children = append(d.children, [4]int{q[0], e[0], z, e[3]}, [4]int{e[0], q[1], e[1], z}, [4]int{z, e[1], q[2], e[2]}, [4]int{e[3], z, e[2], q[3]})
+	}
+	return d
+}
+func (d *subdivision) size() int { return d.offset + len(d.faces) }
+func (d *subdivision) carry(x []float64, width int) []float64 {
+	y := make([]float64, d.size()*width)
+	opposite := make([]float64, len(x))
+	neighbors := make([]float64, len(x))
+	crease := make([]float64, len(x))
+	degree := make([]int, d.n)
+	count := make([]int, d.n)
+	total := make([]float32, d.n)
+	for f, q := range d.faces {
+		for j := 0; j < width; j++ {
+			a, b, c, e := width*q[0]+j, width*q[1]+j, width*q[2]+j, width*q[3]+j
+			y[(d.offset+f)*width+j] = .25 * (x[a] + x[b] + x[c] + x[e])
+			opposite[a] += x[c]
+			opposite[b] += x[e]
+			opposite[c] += x[a]
+			opposite[e] += x[b]
+		}
+	}
+	for i, e := range d.edges {
+		t := math.Min(1, float64(e.sharp))
+		p, w := .375+.125*t, (1-t)/16
+		for _, v := range [2]int{e.a, e.b} {
+			degree[v]++
+			if t > 0 {
+				count[v]++
+				total[v] += e.sharp
+			}
+		}
+		for j := 0; j < width; j++ {
+			a, b := width*e.a+j, width*e.b+j
+			neighbors[a] += x[b]
+			neighbors[b] += x[a]
+			if t > 0 {
+				crease[a] += x[b]
+				crease[b] += x[a]
+			}
+			sum := x[a] + x[b]
+			value := float64(p * sum)
+			if t < 1 {
+				f, g := width*(d.offset+e.f)+j, width*(d.offset+e.g)+j
+				value += float64(w * (4*y[f] + 4*y[g] - 2*sum))
+			}
+			y[(d.n+i)*width+j] = value
+		}
+	}
+	for i, k0 := range degree {
+		k := float64(k0)
+		t := 0.
+		if count[i] >= 2 {
+			t = math.Min(1, float64(total[i]/float32(count[i])))
+		}
+		c0, c1, c2 := 1-7/(4*k), 1.5/(k*k), .25/(k*k)
+		for j := width * i; j < width*(i+1); j++ {
+			r := 0.
+			if t < 1 {
+				r = (1 - t) * (float64(x[j]*c0) + float64(c1*neighbors[j]) + float64(c2*opposite[j]))
+			}
+			if t > 0 {
+				z := x[j]
+				if count[i] == 2 {
+					z = .75*x[j] + .125*crease[j]
+				}
+				r += float64(t * z)
+			}
+			y[j] = r
+		}
+	}
+	return y
+}
+func copies(uv, geometry [][4]int, m, n int) ([]int, []uint32) {
+	original, first := make([]int, m), make([]uint32, n)
+	for i, f := range uv {
+		for j, v := range f {
+			original[v] = geometry[i][j]
+		}
+	}
+	for i := m - 1; i >= 0; i-- {
+		first[original[i]] = uint32(i)
+	}
+	return original, first
+}

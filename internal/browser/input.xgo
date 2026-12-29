@@ -1,0 +1,133 @@
+package browser
+
+import (
+	"math"
+	"syscall/js"
+)
+
+// DOM coordinates are converted once per event into the camera's logical view.
+// A second finger arriving after the first drag takes a separate grip.
+type pointer struct {
+	id   int
+	x, y float64
+}
+type canvasInput struct {
+	X, Y, Wheel           float64
+	Buttons               int
+	Keys                  map[string]bool
+	main, extra           pointer
+	started, gap          float64
+	pinch, cancel, resize bool
+	halfX, halfY          float64
+	tick                  js.Func
+	frames                chan float64
+	last                  float64
+}
+
+func listen(target js.Value, name string, fn func(js.Value)) {
+	target.Call("addEventListener", name, js.FuncOf(func(_ js.Value, args []js.Value) any { fn(args[0]); return nil }))
+}
+func input() *canvasInput {
+	el := element("stage")
+	c := &canvasInput{X: 400, Y: 360, halfX: 400, halfY: 360, Keys: map[string]bool{}, frames: make(chan float64, 1)}
+	clearAll := func() {
+		c.main = pointer{}
+		c.extra = pointer{}
+		c.pinch = false
+		c.Buttons = 0
+		c.Wheel = 0
+	}
+	point := func(e js.Value) pointer {
+		rect := el.Call("getBoundingClientRect")
+		x := (e.Get("clientX").Float() - rect.Get("left").Float()) / rect.Get("width").Float()
+		y := (e.Get("clientY").Float() - rect.Get("top").Float()) / rect.Get("height").Float()
+		return pointer{e.Get("pointerId").Int() + 1, 400 + (2*x-1)*c.halfX, 360 + (2*y-1)*c.halfY}
+	}
+	move := func(p pointer) {
+		if p.id == c.extra.id && c.extra.id != 0 {
+			c.extra = p
+		} else if p.id == c.main.id {
+			c.main = p
+		} else if c.main.id != 0 {
+			return
+		}
+		if c.pinch {
+			x, y := c.main, c.extra
+			c.X, c.Y = (x.x+y.x)/2, (x.y+y.y)/2
+			next := math.Max(5, math.Hypot(x.x-y.x, x.y-y.y))
+			if c.gap > 0 {
+				c.Wheel += 1000 * math.Log(next/c.gap) / 1.7
+			}
+			c.gap = next
+		} else if c.main.id != 0 {
+			c.X, c.Y = c.main.x, c.main.y
+		} else {
+			c.X, c.Y = p.x, p.y
+		}
+	}
+	listen(el, "pointerdown", func(e js.Value) {
+		p := point(e)
+		el.Call("setPointerCapture", e.Get("pointerId"))
+		if c.main.id == 0 {
+			c.started = e.Get("timeStamp").Float()
+			c.main = p
+			c.Buttons = e.Get("buttons").Int()
+		} else if c.extra.id == 0 && p.id != c.main.id {
+			c.extra = p
+			c.gap = 0
+			c.pinch = e.Get("timeStamp").Float()-c.started < 160
+			if c.pinch {
+				c.Buttons = 2
+				c.cancel = true
+			}
+		}
+		move(p)
+	})
+	listen(el, "pointermove", func(e js.Value) { move(point(e)) })
+	release := func(e js.Value) {
+		id := e.Get("pointerId").Int() + 1
+		if c.main.id == id || c.pinch {
+			clearAll()
+		} else if c.extra.id == id {
+			c.extra = pointer{}
+		}
+	}
+	listen(el, "pointerup", release)
+	listen(el, "pointercancel", release)
+	listen(el, "wheel", func(e js.Value) {
+		rect := el.Call("getBoundingClientRect")
+		c.X = 400 + (2*e.Get("clientX").Float()/rect.Get("width").Float()-1)*c.halfX
+		c.Y = 360 + (2*e.Get("clientY").Float()/rect.Get("height").Float()-1)*c.halfY
+		e.Call("preventDefault")
+		c.Wheel -= e.Get("deltaY").Float()
+	})
+	listen(el, "contextmenu", func(e js.Value) { e.Call("preventDefault") })
+	listen(window, "keydown", func(e js.Value) {
+		if e.Get("metaKey").Bool() || e.Get("ctrlKey").Bool() {
+			return
+		}
+		code := e.Get("code").String()
+		if e.Get("target").Truthy() && e.Get("target").Get("type").String() == "range" && (code == "ArrowLeft" || code == "ArrowRight" || code == "ArrowDown" || code == "ArrowUp") {
+			return
+		}
+		if code == "Space" && e.Get("target").Truthy() && e.Get("target").Get("tagName").String() == "BUTTON" {
+			return
+		}
+		if code == "Space" {
+			e.Call("preventDefault")
+		}
+		c.Keys[code] = true
+	})
+	listen(window, "keyup", func(e js.Value) { delete(c.Keys, e.Get("code").String()) })
+	listen(window, "blur", func(js.Value) { clear(c.Keys); clearAll() })
+	listen(window, "resize", func(js.Value) { c.resize = true })
+	c.tick = js.FuncOf(func(_ js.Value, args []js.Value) any { c.frames <- args[0].Float(); return nil })
+	return c
+}
+func (c *canvasInput) Next() float64 {
+	window.Call("requestAnimationFrame", c.tick)
+	now := <-c.frames
+	dt := (now - c.last) * .001
+	c.last = now
+	return dt
+}

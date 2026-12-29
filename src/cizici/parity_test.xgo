@@ -1,0 +1,65 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/yas"
+import "github.com/sunqirui1987/spx-nobody/src/doku"
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"testing"
+)
+
+// The digest covers all 12 original float64 channels, little endian, at
+// intervals of 0.001 years. No reference implementation runs during tests.
+func TestAgeReference(t *testing.T) {
+	h := sha256.New()
+	for i := 8000; i <= 90000; i++ {
+		age := yas.ModelAge(float64(i) / 1000)
+		w := yas.Weights(age)
+		s := yas.FactorsAt(w)
+		values := [12]float64{age, w[0], w[1], w[2], w[3], s.Wrinkle, s.Sag, s.Size, s.EyeDistance, s.Grip, s.Recovery, s.Lid}
+		if err := binary.Write(h, binary.LittleEndian, values); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != "4bb0692d08af841e7230f2e54a28c3b5173ddd26c498675b78ab441ed8f9c575" {
+		t.Fatal("age response changed:", got)
+	}
+}
+func TestPigmentReference(t *testing.T) {
+	h := sha256.New()
+	tone := doku.SkinTone()
+	for i := 0; i < 1024; i++ {
+		a, b := tone[0].Sample(float64(i%32)/31, float64(i/32)/31)
+		// Round only for the cross-platform digest: exp differs by a few ulps.
+		for _, x := range [2]float64{a, b} {
+			if err := binary.Write(h, binary.LittleEndian, int64(math.Round(x*1e12))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != "b5de58717c19835d652874eaa8b68b54f893b8281e28514822e0bcba92e6c837" {
+		t.Fatal("UV response changed:", got)
+	}
+}
+func TestPortrait(t *testing.T) {
+	m := NewMesh()
+	if len(m.Region) != 165855 || len(m.Index) != 989952 {
+		t.Fatal("unexpected subdivision topology")
+	}
+	s := NewSurface(m)
+	defer s.Close()
+	t.Log(s.Adapter())
+	for _, age := range []float64{8, 24, 58, 90} {
+		s.Draw(age, HomeYaw)
+		if s.surfaceID[Height/2*Width+Width/2] != 1 {
+			t.Fatalf("age %g: missing face", age)
+		}
+		for x := Width/2 - 100; x < Width/2+100; x++ {
+			if s.surfaceID[(Height-1)*Width+x] != 2 {
+				t.Fatalf("age %g: open shirt at %d", age, x)
+			}
+		}
+	}
+}

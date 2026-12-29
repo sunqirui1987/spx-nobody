@@ -1,0 +1,127 @@
+package browser
+
+import (
+	"github.com/sunqirui1987/spx-nobody/internal/anatomy"
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"math"
+	"syscall/js"
+)
+
+var partitions = cizici.Partitions
+
+type faceStages struct {
+	cizici.Dynamics
+	sensitive [7]stage
+
+	predict, finish, comb, oral stage
+	solve                       [7]stage
+	stamp                       [2]stage
+	slices                      [2]js.Value
+	cached                      [2]int
+	counts                      [8]int
+	oralIndex, auBytes          js.Value
+	oralCount                   int
+}
+
+func (s stage) dispatch(pass js.Value, n int) {
+	s.bind(pass)
+	pass.Call("dispatchWorkgroups", (n+63)/64)
+}
+func (r *renderer) atlasPass(encoder js.Value, weights []float32) {
+	first := 0
+	for i, w := range weights {
+		layer := i % 2
+		if w > 0 && r.cached[layer] != i+1 {
+			color := object{"view": r.slices[layer], "loadOp": "clear", "clearValue": []any{0, 0, 0, 0}, "storeOp": "store"}
+			pass := encoder.Call("beginRenderPass", object{"colorAttachments": []any{color}})
+			for k, s := range r.stamp {
+				s.bind(pass)
+				offset := first
+				if k == 1 {
+					offset += r.counts[2*i]
+				}
+				pass.Call("draw", 4, r.counts[2*i+k], 0, offset)
+			}
+			pass.Call("end")
+			r.cached[layer] = i + 1
+		}
+		first += r.counts[2*i] + r.counts[2*i+1]
+	}
+}
+
+func (r *renderer) expressions(v []float32) {
+	pose := r.Expressions(v)
+	js.CopyBytesToJS(r.auBytes, bytesOf(pose))
+	r.queue.Call("writeBuffer", r.buffers[16], 0, r.auBytes)
+}
+
+var sensitiveCount = cizici.SensitiveCount
+
+func (r *renderer) advance(pass js.Value, dt float64) {
+	steps, idle := r.Tissue(dt)
+	for j := 0; j < steps; j++ {
+		r.predict.dispatch(pass, 15535)
+		for iter := 0; iter < 4; iter++ {
+			for i, s := range r.solve {
+				if iter >= 2 && idle {
+					r.sensitive[i].dispatch(pass, 4*sensitiveCount[i])
+				} else {
+					s.dispatch(pass, 4*(partitions[i+1]-partitions[i]))
+				}
+			}
+		}
+		r.finish.dispatch(pass, 15535)
+	}
+}
+func (r *renderer) pixelBuffers(w, h int) {
+	if r.buffers[24].Truthy() {
+		r.buffers[24].Call("destroy")
+	}
+	b := r.device.Call("createBuffer", object{"size": 20 * w * h, "usage": 136})
+	r.buffers[24], r.buffers[25] = b, b
+}
+func (r *renderer) anatomySetup(module js.Value, buffer func(int, int, []byte) js.Value, code func(string) object) {
+	data := anatomy.Sections()
+	for i, name := range cizici.Buffers {
+		b := data[name]
+		r.buffers[i] = buffer(len(b), 128, b)
+	}
+	r.hairs = len(data["strands"]) / 48
+	r.oralCount = len(data["mouthIndex"]) / 4
+	r.oralIndex = buffer(4*r.oralCount, 16, data["mouthIndex"])
+	r.buffers[14] = buffer(64*15535, 136, nil)
+	r.buffers[16] = buffer(192, 72, nil)
+	r.auBytes = window.Get("Uint8Array").New(192)
+	compile := func(name string) js.Value {
+		return r.device.Call("createComputePipeline", object{"layout": "auto", "compute": code(name)})
+	}
+	r.predict = r.makeStage(compile("predictTissue"), 0, 10, 12, 14, 16)
+	r.finish = r.makeStage(compile("finishTissue"), 10, 14)
+	solve := compile("relax")
+	for i := range r.solve {
+		u := [4]float32{math.Float32frombits(uint32(partitions[i])), math.Float32frombits(uint32(partitions[i+1]))}
+
+		u[2] = u[1]
+		r.buffers[17] = buffer(16, 64, bytesOf(u[:]))
+		r.solve[i] = r.makeStage(solve, 9, 10, 11, 12, 13, 14, 16, 17)
+		u[1] = math.Float32frombits(uint32(partitions[i] + sensitiveCount[i]))
+		r.buffers[17] = buffer(16, 64, bytesOf(u[:]))
+		r.sensitive[i] = r.makeStage(solve, 9, 10, 11, 12, 13, 14, 16, 17)
+	}
+	r.comb = r.makeStage(compile("comb"), 0, 3, 4, 5, 24)
+	atlas := r.device.Call("createTexture", object{"size": []any{4096, 4096, 2}, "format": "rgba16float", "usage": 20})
+	r.buffers[19] = atlas.Call("createView", object{"dimension": "2d-array"})
+	r.buffers[20] = r.device.Call("createSampler", object{"minFilter": "linear", "magFilter": "linear"})
+	for i, x := range anatomy.Floats(data["counts"]) {
+		r.counts[i] = int(math.Float32bits(x))
+	}
+	for i, name := range []string{"relief", "pigment"} {
+		r.slices[i] = atlas.Call("createView", object{"dimension": "2d", "baseArrayLayer": i, "arrayLayerCount": 1})
+		additive := object{"srcFactor": "one", "dstFactor": "one"}
+		target := object{"format": "rgba16float", "blend": object{"color": additive, "alpha": additive}}
+		frag := code(name)
+		frag["targets"] = []any{target}
+		pipe := r.device.Call("createRenderPipeline", object{"layout": "auto", "vertex": code("splat"), "fragment": frag, "primitive": object{"topology": "triangle-strip"}})
+		r.stamp[i] = r.makeStage(pipe, 18)
+	}
+}

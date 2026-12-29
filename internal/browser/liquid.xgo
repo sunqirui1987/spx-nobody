@@ -1,0 +1,117 @@
+package browser
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/su"
+
+	"syscall/js"
+)
+
+type liquidStages struct {
+	pour, hash, gather, pressure, correct, update, contact, runoff stage
+	liquidDepth, column, refract                                   stage
+
+	attachments [4]js.Value
+	format      string
+}
+
+func (r *renderer) liquidSize(w, h int) {
+	for k, i := range []int{29, 33, 34, 35} {
+		if r.attachments[k].Truthy() {
+			r.attachments[k].Call("destroy")
+		}
+		format := []string{"rg16float", "depth24plus", r.format, "r16float"}[k]
+		tex := r.device.Call("createTexture", object{"format": format, "size": []any{w, h}, "usage": 20})
+		r.attachments[k] = tex
+		r.buffers[i] = tex.Call("createView")
+	}
+	if r.contact.pipe.Truthy() {
+		r.contact = r.makeStage(r.contact.pipe, 0, 5, 7, 29, 30)
+		r.liquidDepth = r.makeStage(r.liquidDepth.pipe, 0, 5, 8)
+		r.column = r.makeStage(r.column.pipe, 0, 5, 8)
+		r.refract = r.makeStage(r.refract.pipe, 0, 33, 34, 35)
+	}
+}
+func (r *renderer) liquidSetup(buffer func(int, int, []byte) js.Value, code func(string) object, format string) {
+	r.format = format
+	r.buffers[7] = buffer(64*su.Count, 136, nil)
+	r.buffers[8] = r.buffers[7]
+	r.buffers[26] = buffer(262144*4, 136, nil)
+	r.buffers[27] = buffer(272*su.Count, 128, nil)
+	shape := bytesOf(su.Glass())
+	r.buffers[28] = buffer(len(shape), 128, shape)
+	r.buffers[30] = buffer(512*512*4, 140, nil)
+	r.buffers[31] = r.buffers[30]
+	r.buffers[32] = buffer(512*512*4, 140, nil)
+	el := element("stage")
+	r.liquidSize(el.Get("width").Int(), el.Get("height").Int())
+	compute := func(name string, bindings ...int) stage {
+		return r.makeStage(r.device.Call("createComputePipeline", object{"layout": "auto", "compute": code(name)}), bindings...)
+	}
+	r.pour = compute("pour", 0, 7, 28)
+	r.hash = compute("hashWater", 0, 7, 26, 27)
+	r.gather = compute("gatherWater", 7, 26, 27)
+	r.pressure = compute("pressure", 7, 27)
+	r.correct = compute("correctWater", 7, 27)
+	r.update = compute("updateWater", 7)
+	r.contact = compute("contactWater", 0, 5, 7, 29, 30)
+	r.runoff = compute("runoff", 0, 31, 32)
+	depth := object{"format": "depth24plus", "depthCompare": "less", "depthWriteEnabled": true}
+	pipeline := func(vertex, fragment, topology string, targets []any, useDepth bool, bindings ...int) stage {
+		frag := code(fragment)
+		frag["targets"] = targets
+		desc := object{"layout": "auto", "vertex": code(vertex), "fragment": frag, "primitive": object{"topology": topology}}
+		if useDepth {
+			desc["depthStencil"] = depth
+		}
+		return r.makeStage(r.device.Call("createRenderPipeline", desc), bindings...)
+	}
+	r.cameraDepth = pipeline("contactVertex", "contactPixel", "triangle-list", []any{object{"format": "rg16float"}}, true, 0, 3)
+	r.liquidDepth = pipeline("waterVertex", "waterDepth", "triangle-strip", []any{}, true, 0, 5, 8)
+	add := object{"srcFactor": "one", "dstFactor": "one"}
+	r.column = pipeline("waterVertex", "waterColumn", "triangle-strip", []any{object{"format": "r16float", "blend": object{"color": add, "alpha": add}}}, false, 0, 5, 8)
+	r.refract = pipeline("background", "refractWater", "triangle-strip", []any{object{"format": format}}, false, 0, 33, 34, 35)
+}
+func clearColor(v js.Value) object {
+	return object{"view": v, "loadOp": "clear", "storeOp": "store", "clearValue": []any{0, 0, 0, 0}}
+}
+func (r *renderer) simulateWater(e js.Value, v []float32) {
+	if v[78] > 0 {
+		start := e.Call("beginComputePass")
+		r.pour.dispatch(start, su.Count)
+		start.Call("end")
+	}
+	steps := r.Water(v)
+	for j := 0; j < steps; j++ {
+		e.Call("clearBuffer", r.buffers[26])
+		p := e.Call("beginComputePass")
+		r.hash.dispatch(p, su.Count)
+		r.gather.dispatch(p, su.Count)
+		for k := 0; k < 3; k++ {
+			r.pressure.dispatch(p, su.Count)
+			r.correct.dispatch(p, su.Count)
+			r.update.dispatch(p, su.Count)
+		}
+		r.contact.dispatch(p, su.Count)
+		p.Call("end")
+	}
+	e.Call("clearBuffer", r.buffers[32])
+	film := e.Call("beginComputePass")
+	r.runoff.dispatch(film, 512*512)
+	film.Call("end")
+	e.Call("copyBufferToBuffer", r.buffers[32], 0, r.buffers[30], 0, 512*512*4)
+}
+func (r *renderer) drawWater(e, view js.Value) {
+	z := object{"view": r.buffers[33], "depthLoadOp": "clear", "depthClearValue": 1, "depthStoreOp": "store"}
+	p := e.Call("beginRenderPass", object{"colorAttachments": []any{}, "depthStencilAttachment": z})
+	r.liquidDepth.bind(p)
+	p.Call("draw", 4, su.Count)
+	p.Call("end")
+	p = e.Call("beginRenderPass", object{"colorAttachments": []any{clearColor(r.buffers[35])}})
+	r.column.bind(p)
+	p.Call("draw", 4, su.Count)
+	p.Call("end")
+	p = e.Call("beginRenderPass", object{"colorAttachments": []any{clearColor(view)}})
+	r.refract.bind(p)
+	p.Call("draw", 4)
+	p.Call("end")
+}

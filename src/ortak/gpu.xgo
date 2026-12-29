@@ -1,0 +1,32 @@
+package ortak
+
+import "github.com/sunqirui1987/spx-nobody/src/sozlesme"
+import "github.com/sunqirui1987/spx-nobody/internal/render"
+
+const Width = sozlesme.Width
+const Height = sozlesme.Height
+
+type Batch struct {
+	mesh     *render.Mesh
+	Vertices []render.Vertex
+	Pixels   []float32
+}
+
+func NewBatch(n int, indices []uint32) *Batch {
+	m, err := render.NewMesh(Width, Height, n, indices)
+	if err != nil {
+		panic(err)
+	}
+	return &Batch{mesh: m, Vertices: make([]render.Vertex, n), Pixels: make([]float32, Width*Height*4)}
+}
+func (b *Batch) Adapter() string { return b.mesh.Adapter }
+func (b *Batch) Close()          { b.mesh.Close() }
+func (b *Batch) Set(i int, x, y, z, id, r, g, blue, intensity, highlight, gr, gg, gb float64) {
+	// Pixel centres are integral in the camera model. Pack material and view depth together.
+	b.Vertices[i] = render.Vertex{Position: [4]float32{float32(2*(x+.5)/Width - 1), float32(1 - 2*(y+.5)/Height), float32(.5 - z/2048), float32(id*2048 + z)}, Color: [4]float32{float32(r), float32(g), float32(blue), float32(intensity)}, Gain: [4]float32{float32(gr), float32(gg), float32(gb), float32(highlight)}}
+}
+func (b *Batch) Render() {
+	if err := b.mesh.Draw(b.Vertices, b.Pixels); err != nil {
+		panic(err)
+	}
+}

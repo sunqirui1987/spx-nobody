@@ -1,0 +1,19 @@
+package anatomy
+
+import (
+	"bytes"
+	"encoding/binary"
+	"unsafe"
+)
+
+func Sections() map[string][]byte {
+	out := make(map[string][]byte)
+	for b := packed; len(b) > 0; {
+		n := int(binary.LittleEndian.Uint32(b[12:16]))
+		name := string(bytes.TrimRight(b[:12], "\x00"))
+		out[name] = b[16 : 16+n : 16+n]
+		b = b[16+((n+15)&^15):]
+	}
+	return out
+}
+func Floats(b []byte) []float32 { return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4) }

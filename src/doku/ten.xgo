@@ -1,0 +1,49 @@
+package doku
+
+import (
+	"math"
+	"strings"
+)
+
+// src/doku/ten.ts: two channels of signed prediction errors, then logarithmic UV interpolation.
+type Pigment [4608]float32
+
+func DecodePigment(data []byte) Pigment {
+	var q [4608]int
+	var m Pigment
+	for s, b := range data {
+		i := 2*(s%2304) + s/2304
+		x, y := (i/2)%48, i/96
+		v := strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", b) - 32
+		if y > 0 {
+			v += q[i-96]
+		}
+		if x > 0 {
+			v += q[i-2]
+		}
+		if x > 0 && y > 0 {
+			v -= q[i-98]
+		}
+		q[i] = v
+		m[i] = float32(float64(v) * 4 * math.Log(4) / 127)
+	}
+	return m
+}
+func (m *Pigment) Sample(u, v float64) (float64, float64) {
+	x := math.Min(46.999, math.Max(0, u*48-.5))
+	y := math.Min(46.999, math.Max(0, v*48-.5))
+	i := 2 * (int(y)*48 + int(x))
+	f, g := x-math.Floor(x), y-math.Floor(y)
+	at := func(j int) float64 {
+		return math.Exp((float64(m[j])*(1-f)+float64(m[j+2])*f)*(1-g) + (float64(m[j+96])*(1-f)+float64(m[j+98])*f)*g)
+	}
+	return at(i), at(i + 1)
+}
+
+func SkinTone() [2]Pigment {
+	var colors [2]Pigment
+	for i, rows := range toneRows {
+		colors[i] = DecodePigment([]byte(strings.Join(rows[:], "")))
+	}
+	return colors
+}

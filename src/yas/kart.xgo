@@ -1,0 +1,60 @@
+package yas
+
+import "math"
+
+// src/yas/yas.ts
+func Weights(y float64) [4]float64 {
+	i := 0
+	if y > 58 {
+		i = 2
+	} else if y > 24 {
+		i = 1
+	}
+	t := Blend(y)
+	var w [4]float64
+	w[i], w[i+1] = 1-t, t
+	return w
+}
+
+type Factors struct{ Wrinkle, Sag, Size, EyeDistance, Grip, Recovery, Lid float64 }
+
+func FactorsAt(w [4]float64) Factors {
+	mix := func(a, b, c, d float64) float64 {
+		return float64(a*w[0]) + float64(b*w[1]) + float64(c*w[2]) + float64(d*w[3])
+	}
+	return Factors{mix(0, .1, 1, 1.6), mix(0, .08, 1, 2.2), mix(.9, 1, 1, 1), mix(57.9, 63.8, 63.8, 63.8), mix(.4, 1, 1, .9), mix(.6, .85, 1, 6), mix(-1.6, 0, 0, 1)}
+}
+
+// src/yas/kart.ts: vertex coordinates in metres. Physics is solved in the 58-year rest space.
+func Morph(dst, base, delta, physics []float32, y float64) {
+	if y == 58 {
+		copy(dst, physics)
+		return
+	}
+	w := Weights(y)
+	a, b, c, s := float32(w[0]), float32(w[1]), float32(w[3]), float32(FactorsAt(w).Size)
+	n := len(base)
+	for i, p := range base {
+		dst[i] = p + a*delta[i] + b*delta[n+i] + c*delta[2*n+i] + s*(physics[i]-p)
+	}
+}
+
+// src/yas/canli.ts and kaydirici.ts
+func Snap(y float64) float64 {
+	for _, key := range [4]float64{8, 24, 58, 90} {
+		if math.Abs(y-key) <= 1 {
+			return key
+		}
+	}
+	return math.Round(y)
+}
+func Advance(y, velocity, target, dt float64) (float64, float64) {
+	d := y - target
+	j := velocity + 26*d
+	e := math.Exp(-26 * dt)
+	y, velocity = target+(d+j*dt)*e, (velocity-26*j*dt)*e
+	if math.Abs(y-target) < .004 && math.Abs(velocity) < .2 {
+		return target, 0
+	}
+	return y, velocity
+}

@@ -1,0 +1,11 @@
+package sozlesme
+
+const Width = 800
+const Height = 720
+
+type Input struct {
+	X, Y                                          float64 // pixel coordinates, origin at the top left
+	Left, Rotate, Reset, Home, Shift, Space, Hide bool
+	Tool                                          int
+	DX, DY, Zoom                                  float64
+}

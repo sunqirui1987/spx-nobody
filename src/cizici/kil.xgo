@@ -1,0 +1,238 @@
+package cizici
+
+import "math"
+
+// kil/kil.wgsl Tel: triangle, barycentrics, tangent, inclination, length,
+// radius, two curvature components, pigment and strand type.
+type strand struct {
+	i, j, k, kind                                                      uint32
+	u, v, tx, ty, sin, cos, length, radius, bend, twist, pigment, seed float64
+}
+
+func (m *Mesh) position(i uint32) vec {
+	v := m.Base[3*i:]
+	return vec{float64(v[0]), float64(v[1]), float64(v[2])}
+}
+
+// Sample the weighted area distribution with a stratified sequence. Cache
+// tangent coordinates in each triangle so roots follow the age morph.
+func (s *Surface) bindHair(live bool) {
+	m := s.M
+	for group, counts := range [2][5]int{{148419, 46300, 1957, 188, 78}, {108488, 67314, 5674, 214, 87}} {
+		if live {
+			if group != 0 {
+				break
+			}
+			counts = [5]int{78000, 31000, 2350, 220, 100}
+		}
+		for kind, count := range counts {
+			weights := make([]float64, len(m.Index)/3)
+			total := 0.0
+			for t := range weights {
+				tri := m.Index[3*t:][:3]
+				a, b, c := m.position(tri[0]), m.position(tri[1]), m.position(tri[2])
+				w := 0.0
+				for _, i := range tri {
+					switch kind {
+					case 0:
+						w += float64(m.Mask[2][i])
+					case 1:
+						w += float64(m.Mask[3][i] + m.Mask[4][i] + m.Mask[5][i])
+					case 2:
+						w += float64(m.Mask[0][i] + m.Mask[1][i])
+					case 3, 4:
+						if m.Region[i] == 18 {
+							p := m.position(i)
+							d := p.sub(vec{math.Copysign(.032, p.x), .016, .075})
+							if (d.y > 0) == (kind == 3) && d.z > .007 {
+								w += smooth(.014, .011, math.Sqrt(d.dot(d)))
+							}
+						}
+					}
+				}
+				if w > 0 {
+					n := b.sub(a).cross(c.sub(a))
+					total += w * math.Sqrt(n.dot(n))
+				}
+				weights[t] = total
+			}
+			if total == 0 {
+				continue
+			}
+			t := 0
+			for j := 0; j < count; j++ {
+				seed := uint32(j + kind*300001 + group*1500001)
+				rand := func() float64 { seed += 0x9e3779b9; return hash(seed) }
+				target := (float64(j) + rand()) * total / float64(count)
+				for t+1 < len(weights) && weights[t] <= target {
+					t++
+				}
+				tri := m.Index[3*t:][:3]
+				a := m.position(tri[0])
+				b, c := m.position(tri[1]).sub(a), m.position(tri[2]).sub(a)
+				u, v := rand(), rand()
+				if u+v > 1 {
+					u, v = 1-u, 1-v
+				}
+				p := a.plus(b.mul(u)).plus(c.mul(v))
+				normal := b.cross(c).unit()
+				h := vec{.22, -1, -.12}
+				length, radius, angle := .0019, .000034, .52
+				gray := .35
+				switch kind {
+				case 0:
+					h = vec{-.45, -.85, -1.25}
+					length = .008 + .006*smooth(.05, .13, p.y)
+					angle = .23
+					if group == 1 {
+						h = vec{.62, -.5, -1}
+						length *= 2.6
+						gray = 0
+					}
+				case 1:
+					h = vec{p.x * 9, -1, .1}
+					length = .0028
+					gray = .55
+				case 2:
+					h = vec{math.Copysign(1, p.x), .3 - 10*(math.Abs(p.x)-.028), 0}
+					length = .006
+					gray = .14
+				case 3, 4:
+					h = vec{p.x * 4, 1, 1}
+					if kind == 4 {
+						h.y = -1
+					}
+					length = .004
+					gray = 0
+					angle = .8
+				}
+				h.add(vec{rand() - .5, rand() - .5, rand() - .5}.mul(.83))
+				tx, ty := h.cross(c).dot(normal), b.cross(h).dot(normal)
+				sn, cs := math.Sincos(angle * (.55 + .9*rand()))
+				pigment := .32
+				if rand() < gray {
+					pigment = .01
+				}
+				s.strand[group] = append(s.strand[group], strand{tri[0], tri[1], tri[2], uint32(kind), u, v, tx, ty, sn, cs, length * (.45 + .9*rand()), radius * (.7 + .6*rand()), -20 + 15*rand(), 42 * (rand() - .5), pigment, rand()})
+			}
+		}
+	}
+}
+func (s *Surface) fibres(c camera, w [4]float64) {
+	young, old := w[0]+w[1], w[3]
+	for group, set := range s.strand {
+		if group == 1 && young == 0 {
+			continue
+		}
+		for idx := range set {
+			q := &set[idx]
+			gain := 1.0
+			if group == 1 {
+				gain = young
+			} else if q.kind == 1 {
+				gain = 1 - young
+			}
+			if q.kind == 1 {
+				gain *= 1 - w[0]
+			} else if group == 0 && q.kind >= 2 {
+				gain *= 1 - young
+			}
+			if gain < .01 {
+				continue
+			}
+			a, b, d := q.i, q.j, q.k
+			n := s.normal[a].mul(1 - q.u - q.v).plus(s.normal[b].mul(q.u)).plus(s.normal[d].mul(q.v)).unit()
+			nv := n.dot(c.back)
+			if nv < -.36 {
+				continue
+			}
+			e1, e2 := s.world[b].sub(s.world[a]), s.world[d].sub(s.world[a])
+			p := s.world[a].plus(e1.mul(q.u)).plus(e2.mul(q.v))
+			start := c.project(p)
+			x, y := int(start.x), int(start.y)
+			if x < 0 || y < 0 || x >= Width || y >= Height || start.z+q.length*Scale+2 < s.depth[y*Width+x] {
+				continue
+			}
+			h := e1.mul(q.tx).plus(e2.mul(q.ty))
+			h = h.sub(n.mul(h.dot(n))).unit()
+			tangent := h.mul(q.cos).plus(n.mul(q.sin))
+			if s.scene.wind > 0 {
+				d := start.sub(s.scene.aim)
+				k := s.scene.wind * positive(1-(d.x*d.x+d.y*d.y)/25000)
+				tangent = tangent.plus(c.right.mul(d.x * .02 * k)).sub(c.up.mul(d.y * .02 * k)).unit()
+			}
+			curv := n.mul(q.cos).sub(h.mul(q.sin)).mul(q.bend).plus(n.cross(h).mul(q.twist))
+			k := math.Sqrt(curv.dot(curv) + .00001)
+			axis := curv.mul(1 / k)
+			l := q.length
+			alpha := math.Min(.95, q.radius*Scale*c.zoom*3.1*gain)
+			grey := (1 - smooth(.03, .19, q.pigment)) * (1 - young)
+			grey += old * (1 - grey) * .9
+			light := .38 + .65*positive(n.dot(c.key)) + .72*positive(n.dot(c.rim)) + .18*positive(n.dot(c.fill))
+			value := (27 + 36*q.seed + grey*(82+58*q.seed)) * light
+			switch q.kind {
+			case 0:
+				if group == 0 {
+					alpha *= (.50 - .37*smooth(.08, .13, p.y)) * (1 - .83*old*smooth(.068, .128, p.y))
+					value *= 1 - .52*young
+				}
+				if group == 1 {
+					value *= .72
+				}
+			case 1:
+				alpha *= .48 - .34*old
+				l *= 1 - .74*old
+				value *= .84
+			case 2:
+				alpha *= .94 - .55*young
+				value *= .86
+			default:
+				alpha *= 1.45
+				value *= .65
+			}
+			col := vec{value * 1.09, value * .97, value * .87}
+			steps := 1
+			if l > .003 {
+				steps = 3
+			}
+			for j := 1; j <= steps; j++ {
+				t := float64(j) / float64(steps)
+				sn, cs := math.Sincos(k * l * t)
+				end := c.project(p.plus(tangent.mul(sn / k)).plus(axis.mul((1 - cs) / k)))
+				s.line(start, end, col, alpha*(1-.32*t*t))
+				start = end
+			}
+		}
+	}
+}
+func (s *Surface) line(a, b, col vec, alpha float64) {
+	d := b.sub(a)
+	steps := int(math.Ceil(math.Max(math.Abs(d.x), math.Abs(d.y))))
+	if steps < 1 {
+		steps = 1
+	}
+	for j := 0; j < steps; j++ {
+		p := a.plus(d.mul((float64(j) + .5) / float64(steps)))
+		x, y := int(p.x), int(p.y)
+		if x < 0 || y < 0 || x >= Width-1 || y >= Height-1 {
+			continue
+		}
+		u, v := p.x-float64(x), p.y-float64(y)
+		i := y*Width + x
+		s.fibrePixel(i, p.z, col, alpha*(1-u)*(1-v))
+		s.fibrePixel(i+1, p.z, col, alpha*u*(1-v))
+		s.fibrePixel(i+Width, p.z, col, alpha*(1-u)*v)
+		s.fibrePixel(i+Width+1, p.z, col, alpha*u*v)
+	}
+}
+func (s *Surface) fibrePixel(i int, z float64, col vec, a float64) {
+	a = math.Min(1, a)
+	if a < .004 || s.depth[i] > z+.9 {
+		return
+	}
+	px := s.Img.Pix[4*i:][:3]
+	b := 1 - a
+	px[0] = byte(float64(px[0])*b + col.x*a + .5)
+	px[1] = byte(float64(px[1])*b + col.y*a + .5)
+	px[2] = byte(float64(px[2])*b + col.z*a + .5)
+}

@@ -1,0 +1,91 @@
+package cizici
+
+import (
+	"image/color"
+	"math"
+	"strconv"
+)
+
+// kaydirici.css: 380 px track, 12 px handle and four detents.
+func (s *Surface) Slider(y float64, active bool) {
+	alpha := .52
+	if active {
+		alpha = 1
+	}
+	dot := func(x, h int, a float64) {
+		p := s.Img.Pix[(h*Width+x)*4:][:3]
+		for i, b := range [3]float64{236, 231, 222} {
+			p[i] = byte(float64(p[i])*(1-a) + b*a)
+		}
+	}
+	cy := Height - 33
+	left := Width/2 - 190
+	for x := left; x <= left+380; x++ {
+		dot(x, cy, .42*alpha)
+	}
+	for _, stop := range [4]int{8, 24, 58, 90} {
+		for v := -2; v <= 2; v++ {
+			dot(left+(stop-8)*380/82, cy+v, .7*alpha)
+		}
+	}
+	cx := left + int(math.Round((y-8)*380/82))
+	for j := -6; j <= 6; j++ {
+		for i := -6; i <= 6; i++ {
+			dot(cx+i, cy+j, alpha*clamp(6.5-math.Hypot(float64(i), float64(j)), 0, 1))
+		}
+	}
+	label := strconv.Itoa(int(math.Round(y)))
+	ink := byte(230 * alpha)
+	drawLabel(s.Img, cx-len(label)*7/2, cy-17, label, color.RGBA{ink, ink, ink, byte(255 * alpha)})
+}
+func (s *Surface) controls() {
+	a := &s.scene
+	ink := vec{224, 222, 215}
+	stroke := func(x, y, u, v float64, c vec) { s.line(vec{x, y, 1e5}, vec{u, v, 1e5}, c, .9) }
+	circle := func(x, y, r float64, c vec) {
+		for i := 0; i < 36; i++ {
+			u, v := float64(i)*10*rad, float64(i+1)*10*rad
+			stroke(x+r*math.Cos(u), y+r*math.Sin(u), x+r*math.Cos(v), y+r*math.Sin(v), c)
+		}
+	}
+	for j := 0; j < 240; j++ {
+		y := float64(Height/2 - 120 + j)
+		stroke(42, y, 42, y+1, mix3(vec{255, 158, 115}, vec{151, 205, 255}, float64(j)/240))
+	}
+	cy := Height/2 + (15-a.temperature)*4
+	circle(42, cy, 6, ink)
+	labelInk := color.RGBA{225, 222, 215, 255}
+	drawLabel(s.Img, 53, int(cy)+4, strconv.Itoa(int(a.temperature))+" C", labelInk)
+	for i, label := range []string{"1", "2", "3"} {
+		x, y := float64(Width-42), float64(Height/2+56*(i-1))
+		c := ink
+		if a.tool == i+1 {
+			c = vec{255, 190, 102}
+			circle(x, y, 21, c)
+		}
+		circle(x, y, 18, c)
+		drawLabel(s.Img, int(x+23), int(y+4), label, labelInk)
+		switch i {
+		case 0:
+			circle(x, y, 5, c)
+			for k := 0; k < 8; k++ {
+				b := float64(k) * 45 * rad
+				stroke(x+8*math.Cos(b), y+8*math.Sin(b), x+11*math.Cos(b), y+11*math.Sin(b), c)
+			}
+		case 1:
+			for k := 0; k < 30; k++ {
+				b, e := float64(k)*12*rad, float64(k+1)*12*rad
+				stroke(x+7*math.Sin(b)*(1-.4*math.Cos(b)), y-10*math.Cos(b), x+7*math.Sin(e)*(1-.4*math.Cos(e)), y-10*math.Cos(e), c)
+			}
+		case 2:
+			for j := -1; j <= 1; j++ {
+				h := y + float64(j)*5
+				stroke(x-10, h, x+7, h, c)
+				stroke(x+7, h, x+10, h-3, c)
+			}
+		}
+	}
+	if a.tool != hand {
+		circle(a.aim.x, a.aim.y, 9, ink)
+	}
+}

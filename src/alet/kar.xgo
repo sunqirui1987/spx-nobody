@@ -1,0 +1,16 @@
+package alet
+
+import "math"
+import "github.com/sunqirui1987/spx-nobody/src/ortak"
+
+func Cone(angle float64) float64 {
+	a, b, c := angle/4.7, angle/9, (angle-17.6)/1.1
+	return .81*math.Exp(-a*a*a*a) + (.12+.055*math.Exp(-b*b))*(1-ortak.Smooth(10.5, 14.8, angle)) + .012*math.Exp(-c*c) + .015*(1-ortak.Smooth(26, 32, angle))
+}
+func SnowCount(amount, child float64, spraying bool) int {
+	k := 1.
+	if spraying {
+		k = .5
+	}
+	return int(math.Round(12000 * math.Pow(math.Min(amount, 1-.72*child), .85) * k))
+}

@@ -1,0 +1,87 @@
+package cizici
+
+import "github.com/sunqirui1987/spx-nobody/src/alet"
+import "github.com/sunqirui1987/spx-nobody/src/alet/isi"
+import "github.com/sunqirui1987/spx-nobody/src/su"
+import "math"
+
+func (a *Scene) advanceWeather(dt float64, liveGPU bool) bool {
+	a.elapsed += dt
+	previous := a.climate.Signal
+	wet, fan, lamp := 0., 0., 0.
+	if a.active {
+		switch a.tool {
+		case water:
+			wet = 1
+		case dryer:
+			fan = 1
+		case light:
+			lamp = 1
+		}
+	}
+	a.climate.Step(dt, a.temperature, a.Age, wet, fan)
+	dirty := previous != a.climate.Signal || previous[isi.Snow] > 0 || len(a.drops) > 0 || a.brightness != lamp || a.wind != fan
+	a.wind, a.brightness = fan, lamp
+	if liveGPU {
+		return dirty
+	}
+	live := a.drops[:0]
+	for _, d := range a.drops {
+		if d.Step(dt, Height) {
+			live = append(live, d)
+		}
+	}
+	a.drops = live
+	if wet > 0 {
+		random := func() float64 { a.seed++; return hash(a.seed) }
+		for i := 0; i < int(math.Ceil(dt*600)); i++ {
+			angle, r := random()*2*math.Pi, math.Sqrt(random())*85
+			p := a.aim.plus(vec{math.Cos(angle) * r, math.Sin(angle) * r, 1e5})
+			a.drops = append(a.drops, su.Drop{X: p.x, Y: p.y, VX: random()*60 - 30, VY: random() * 50, Life: .25 + .7*random()})
+		}
+		dirty = true
+	}
+	return dirty
+}
+
+// CPU display of the isi.Thermal signals and tool contact.
+func (s *Surface) weather() {
+	a := &s.scene
+	if a.zoom == 0 {
+		return
+	}
+	v := a.climate.Signal
+	if v[isi.Flush]+v[isi.Pale]+v[isi.Nose]+v[isi.Moisture]+a.brightness > 0 {
+		for i, id := range s.surfaceID {
+			if id != 1 {
+				continue
+			}
+			x, y := float64(i%Width), float64(i/Width)
+			beam := 0.
+			if a.brightness > 0 {
+				beam = alet.Cone(math.Atan(math.Hypot(x-a.aim.x, y-a.aim.y)/530)/rad) * a.brightness
+			}
+			p := s.Img.Pix[4*i:][:3]
+			k := 1 + beam*.84 + .045*v[isi.Moisture]
+			red := v[isi.Flush]*14 + v[isi.Nose]*19*smooth(65, 10, math.Hypot(x-Width/2-a.panX, y-Height/2-a.panY)/a.zoom)
+			p[0] = channel(float64(p[0])*k + red - 8*v[isi.Pale] + beam*30 + .5)
+			p[1] = channel(float64(p[1])*k - red*.4 + beam*23 + .5)
+			p[2] = channel(float64(p[2])*k + 10*v[isi.Pale] + beam*18 + .5)
+		}
+	}
+	for _, d := range a.drops {
+		p := vec{d.X, d.Y, 1e5}
+		s.line(p, p.plus(vec{0, 3, 0}), vec{199, 226, 255}, math.Min(.85, d.Life*3))
+	}
+	n := alet.SnowCount(v[isi.Snow], smooth(18, 16, a.Age), a.active && a.tool == water)
+	for i := 0; i < n; i++ {
+		j := uint32(4 * i)
+		t := a.elapsed
+		y := .68 - math.Mod(hash(j)*1.4+t*(.22+.55*hash(j+1)), 1.4)
+		p := s.lens.project(vec{(hash(j+2)-.5)*2.4 + .018*math.Sin(t+y*4), (y), .05 + (hash(j+3)-.5)*2.4})
+		if p.x < 0 || p.x >= Width || p.y < 0 || p.y >= Height || p.z <= 0 {
+			continue
+		}
+		s.line(p, p.plus(vec{.45, 1.8, 0}), vec{225, 235, 247}, .8)
+	}
+}
