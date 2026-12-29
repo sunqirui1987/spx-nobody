@@ -38,12 +38,14 @@
 
 要让新造型出现在下拉菜单里，将 JSON 保存到 `characters/profiles/` 后[重新构建](prd/characters.md#加入角色菜单)。多个造型可通过 `subject` 复用同一个头部模型。
 
-**从照片建立独立头部。** 在 Mac 上准备一张单人正脸照，将下方路径换成实际文件。可另加侧转照和笑脸照，帮助校准五官和表情。请使用新 ID，重复生成会覆盖同名头部数据。
+**从照片建立独立头部。** 在装有 Apple 开发工具的 Mac 上，可以先用仓库里的[单人截图](docs/images/editor.jpg)跑通流程。请使用新 ID，重复生成会覆盖同名头部数据。
 
 ```sh
-make character ID=my_actor PHOTO="/path/to/front.jpg"
-make web CHARACTER=my_actor
+make character ID=demo_actor PHOTO=docs/images/editor.jpg
+make web CHARACTER=demo_actor
 ```
+
+制作自己的角色时，把两处 `demo_actor` 换成同一个新 ID，将 `PHOTO` 换成单人正脸照的实际路径，例如 `PHOTO="$HOME/Pictures/front.jpg"`。可另加侧转照和笑脸照，帮助校准五官和表情。
 
 [照片与拟合步骤](prd/characters.md#从照片建立头部) · [参数表](prd/characters.md#调整参数) · [刘德华配置](characters/profiles/andy.json) · [实渲与参考照片](docs/images/andy-comparison.png)
 

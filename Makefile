@@ -17,12 +17,17 @@ characters/compiled/.ready: $(RIG_SOURCES) scripts/characters/main.xgo
 
 .PHONY: character
 character:
-	@test -n "$(ID)" && test -f "$(PHOTO)" || { echo 'make character ID=my_actor PHOTO="/path/to/photo.png"'; exit 1; }
+	@test -n "$$ID" && test -n "$$PHOTO" || { echo '需要 ID 和 PHOTO，例如 make character ID=demo_actor PHOTO=docs/images/editor.jpg' >&2; exit 1; }
+	@check_photo() { test -f "$$2" || { printf '%s 找不到文件「%s」\n' "$$1" "$$2" >&2; exit 1; }; }; \
+	check_photo PHOTO "$$PHOTO"; \
+	if test -n "$$SIDE"; then check_photo SIDE "$$SIDE"; fi; \
+	if test -n "$$SMILE"; then check_photo SMILE "$$SMILE"; fi
+	@test "$$(uname -s)" = Darwin || { echo 'make character 需要 macOS 和 Apple Vision' >&2; exit 1; }
 	mkdir -p .builds
 	clang -fobjc-arc -framework Foundation -framework Vision scripts/fit/vision/points.m -o .builds/face-points
-	.builds/face-points "$(PHOTO)" > .builds/landmarks.csv
+	.builds/face-points "$$PHOTO" > .builds/landmarks.csv
 	xgo go ./scripts/fit
-	go run ./scripts/fit "$(ID)" "$(PHOTO)" .builds/landmarks.csv "$(SIDE)" "$(SMILE)"
+	go run ./scripts/fit "$$ID" "$$PHOTO" .builds/landmarks.csv "$$SIDE" "$$SMILE"
 
 check: generate
 	xgo test -count=1 -v ./characters ./src/...
