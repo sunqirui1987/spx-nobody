@@ -1,0 +1,92 @@
+package stage
+
+import (
+	"encoding/binary"
+	"github.com/sunqirui1987/spx-nobody/characters"
+)
+
+// Coordinates are in logical window points. Text uses the same atlas on Web
+// and Metal, including the headings, numbers and names from profiles.
+type glyph struct{ index, advance float64 }
+type ink [3]float64
+
+var alphabet map[rune]glyph
+var paper = ink{.956, .965, .973}
+var muted = ink{.69, .715, .75}
+var accent = ink{.46, .90, .78}
+var card = ink{.144, .154, .173}
+var edge = ink{.255, .27, .293}
+var track = ink{.30, .32, .35}
+var selected = ink{.156, .265, .259}
+
+func letter(ch rune) glyph {
+	if alphabet == nil {
+		alphabet = make(map[rune]glyph)
+		metrics := characters.Sections()["metrics"]
+		for i := 0; i < len(metrics); i += 8 {
+			ch := rune(binary.LittleEndian.Uint32(metrics[i:]))
+			advance := float64(binary.LittleEndian.Uint32(metrics[i+4:])) / 64
+			alphabet[ch] = glyph{float64(i / 8), advance}
+		}
+	}
+	if g, ok := alphabet[ch]; ok {
+		return g
+	}
+	return alphabet['?']
+}
+func widthOf(text string, size float64) float64 {
+	var w float64
+	for _, ch := range text {
+		w += letter(ch).advance * size / 36
+	}
+	return w
+}
+func fitName(name string, width, size float64) string {
+	if widthOf(name, size) <= width {
+		return name
+	}
+	out := ""
+	for _, r := range name {
+		if widthOf(out+string(r)+"...", size) > width {
+			break
+		}
+		out += string(r)
+	}
+	return out + "..."
+}
+
+// Negative radius marks a glyph. Cell origin (6,37) is the pen baseline.
+func (p *Panel) text(x, y, size float64, s string, c ink) {
+	scale := size / 36
+	for _, ch := range s {
+		g := letter(ch)
+		if ch != ' ' {
+			x0, y0 := x-6*scale, y-24*scale
+			p.stroke(x0, y0, x0+48*scale, y0+48*scale, -1-g.index, 0, c[0], c[1], c[2], 1)
+		}
+		x += g.advance * scale
+	}
+}
+func (p *Panel) centered(x, y, size float64, s string, c ink) {
+	p.text(x-widthOf(s, size)*.5, y, size, s, c)
+}
+func (p *Panel) box(x, y, w, h, r float64, c ink, alpha float64) {
+	p.stroke(x+r, y+r, x+w-r, y+h-r, r, -1, c[0], c[1], c[2], alpha)
+}
+func (p *Panel) rule(x, y, u, v, r float64, c ink) {
+	p.stroke(x, y, u, v, r, 0, c[0], c[1], c[2], 1)
+}
+func (p *Panel) surface(x, y, w, h, r float64, hot bool) {
+	p.box(x, y+2, w, h, r, ink{}, .13)
+	rim, fill := edge, card
+	if hot {
+		rim = ink{.37, .52, .49}
+		fill = ink{.17, .21, .217}
+	}
+	p.box(x, y, w, h, r, rim, .99)
+	p.box(x+1, y+1, w-2, h-2, r-1, fill, 1)
+}
+func (p *Panel) knob(x, y, r float64) {
+	p.stroke(x, y+1, x, y+1, r+1, 0, .04, .055, .06, .66)
+	p.rule(x, y, x, y, r, accent)
+}

@@ -1,0 +1,84 @@
+// Rasterize the UI glyphs from the same released SPX module as the engine.
+// Only glyphs used by the interface and embedded character names are shipped.
+package main
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+	"image"
+	"image/color"
+	"os"
+	"path/filepath"
+	"sort"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func read(path string) []byte { b, e := os.ReadFile(path); check(e); return b }
+func face(name string) font.Face {
+	f, e := opentype.Parse(read(filepath.Join(os.Args[1], name)))
+	check(e)
+	v, e := opentype.NewFace(f, &opentype.FaceOptions{Size: 36, DPI: 72, Hinting: font.HintingNone})
+	check(e)
+	return v
+}
+func main() {
+	latin := face("cmd/spx/template/project/engine/fonts/default.ttf")
+	han := face("test/ProjectFonts/assets/fonts/basic-chinese/basic-chinese.ttf")
+	defer latin.Close()
+	defer han.Close()
+	chars := map[rune]bool{}
+	for c := ' '; c <= '~'; c++ {
+		chars[c] = true
+	}
+	for _, pattern := range []string{"src/stage/*.xgo", "characters/profiles/*.json"} {
+		files, err := filepath.Glob(pattern)
+		check(err)
+		for _, file := range files {
+			raw := read(file)
+			if filepath.Ext(file) == ".json" {
+				var p struct{ Name string }
+				check(json.Unmarshal(raw, &p))
+				raw = []byte(p.Name)
+			}
+			for _, c := range string(raw) {
+				if c > 127 {
+					chars[c] = true
+				}
+			}
+		}
+	}
+	var list []int
+	for c := range chars {
+		list = append(list, int(c))
+	}
+	sort.Ints(list)
+	var coverage, metrics []byte
+	for _, k := range list {
+		c := rune(k)
+		f := latin
+		a, ok := f.GlyphAdvance(c)
+		if !ok {
+			f = han
+			a, ok = f.GlyphAdvance(c)
+		}
+		if !ok {
+			continue
+		}
+		cell := image.NewAlpha(image.Rect(0, 0, 48, 48))
+		pen := font.Drawer{Dst: cell, Src: image.NewUniform(color.White), Face: f, Dot: fixed.P(6, 37)}
+		pen.DrawString(string(c))
+		metrics = binary.LittleEndian.AppendUint32(metrics, uint32(c))
+		metrics = binary.LittleEndian.AppendUint32(metrics, uint32(a))
+		coverage = append(coverage, cell.Pix...)
+	}
+	check(os.MkdirAll("characters/compiled", 0755))
+	check(os.WriteFile("characters/compiled/glyphs.raw", coverage, 0644))
+	check(os.WriteFile("characters/compiled/metrics.raw", metrics, 0644))
+}

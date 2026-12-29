@@ -1,0 +1,55 @@
+package stage
+
+import (
+	"encoding/binary"
+	"math"
+)
+
+func (p *Panel) SoundMode(v []float32) int {
+	if !p.Sound {
+		return 0
+	}
+	if v[35] > 0 {
+		return 2
+	}
+	if v[43] > .13 {
+		return 3
+	}
+	if v[31] > 0 {
+		return 4
+	}
+	return 1
+}
+
+var Frequencies = [5]float64{0, 230, 740, 3300, 530}
+var Gains = [5]float64{0, .014, .23, .082, .026}
+
+// A short loop of filtered noise for native audio devices, in mono PCM.
+func Environment(mode int) []byte {
+	const rate = 24000
+	const size = 4 * rate
+	b := make([]byte, size+44)
+	copy(b, "RIFF")
+	copy(b[8:], "WAVEfmt ")
+	copy(b[36:], "data")
+	le := binary.LittleEndian
+	le.PutUint32(b[4:], size+36)
+	le.PutUint32(b[16:], 16)
+	le.PutUint16(b[20:], 1)
+	le.PutUint16(b[22:], 1)
+	le.PutUint32(b[24:], rate)
+	le.PutUint32(b[28:], rate*2)
+	le.PutUint16(b[32:], 2)
+	le.PutUint16(b[34:], 16)
+	le.PutUint32(b[40:], size)
+	seed := uint32(4095)
+	alpha := 1 - math.Exp(-2*math.Pi*Frequencies[mode]/rate)
+	x, y := 0., 0.
+	for i := 44; i < len(b); i += 2 {
+		seed = seed*1664525 + 1013904223
+		x += alpha * (float64(seed)/2147483648 - 1 - x)
+		y += alpha * (x - y)
+		le.PutUint16(b[i:], uint16(int16(y*32767*Gains[mode])))
+	}
+	return b
+}

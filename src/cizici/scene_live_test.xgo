@@ -32,7 +32,7 @@ func TestLivePortrait(t *testing.T) {
 	for i, age := range []float64{8, 24, 58, 90} {
 		face.SetAge(age, true)
 		u := face.Tick(neutral, dt)
-		if len(u) != 80 || u[24+i] != 1 {
+		if len(u) != FrameSize || u[24+i] != 1 {
 			t.Fatalf("wrong age weight at %.0f", age)
 		}
 	}

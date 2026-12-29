@@ -1,0 +1,160 @@
+// Build a character-specific rest surface and colour chart offline.
+// Input: an upright PNG/JPEG and named normalized image observations.
+package main
+
+import (
+	"bufio"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	"image/png"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func ramp(lo, hi, x float64) float64 {
+	t := math.Max(0, math.Min(1, (x-lo)/(hi-lo)))
+	return t * t * (3 - 2*t)
+}
+
+// The neutral reference was captured at age 24, yaw 0, pitch 3 degrees,
+// in an 800 by 720 viewport. Match the renderer's perspective projection.
+func project(a alignment, x, y, z float64) point {
+	y += 18
+	z -= 30
+	v, d := .998629535*y-.052335956*z, .052335956*y+.998629535*z
+	gain := 1.87012987 / (1 - d/1500)
+	return point{(400 + (x+4)*gain - a.origin.x) / a.axis.x, 16 + (a.origin.y-360+v*gain)/a.axis.x}
+}
+func surface(dst string, s field, base alignment) {
+	in, err := os.Open("characters/rig/head/age24.csv")
+	check(err)
+	defer in.Close()
+	rd := csv.NewReader(in)
+	rd.ReuseRecord = true
+	_, err = rd.Read()
+	check(err)
+	file, err := os.Create(dst)
+	check(err)
+	buf := bufio.NewWriter(file)
+	fmt.Fprintln(buf, "x_m:f32,y_m:f32,z_m:f32,skin_x_px:f32,skin_y_px:f32")
+	count := 0
+	for {
+		line, err := rd.Read()
+		if err == io.EOF {
+			break
+		}
+		check(err)
+		x, y, z := 1000*number(line[0]), 1000*number(line[1]), 1000*number(line[2])
+		p := project(base, x, y, z)
+		l, r := s.at(-p.x, p.y), s.at(p.x, p.y)
+		// Symmetric residuals remove the first-order yaw in a single photo.
+		// The back of the skull, neck and eyeball centres remain constrained.
+		gate := ramp(-10, 46, z) * (1 - ramp(82, 100, math.Abs(x))) * ramp(-120, -88, y)
+		eye := math.Hypot(math.Abs(x)-32, y-16)
+		gate *= .28 + .72*ramp(5, 19, eye)
+		dx := gate * 10 * math.Tanh((r.x-l.x)/20)
+		dy := gate * 11 * math.Tanh((l.y+r.y)/22)
+		// Preserve skull depth. Only infer small cheek/nose changes from width.
+		dz := gate * (.22 * dx * math.Tanh(x/12) * ramp(55, 98, z))
+		fmt.Fprintf(buf, "%.8f,%.8f,%.8f,%.3f,%.3f\n", (x+dx)*.001, (y+dy)*.001, (z+dz)*.001, 160+2*p.x, 200-2*p.y)
+		count++
+	}
+	if count != 165855 {
+		panic("unexpected head topology")
+	}
+	check(buf.Flush())
+	check(file.Close())
+}
+func material(dst string, img image.Image, s field, photo alignment) {
+	// Keep the mesh chart in the original 2 samples/mm coordinates. Sample
+	// the material at 3 samples/mm to retain native portrait detail.
+	const scale = 3.
+	out := image.NewNRGBA(image.Rect(0, 0, 480, 600))
+	for j := 0; j < out.Rect.Dy(); j++ {
+		y := 100 - float64(j)/scale
+		for i := 0; i < out.Rect.Dx(); i++ {
+			x := float64(i)/scale - 80
+			d := s.at(x, y)
+			uv := photo.pixel(x+d.x, y+d.y)
+			u, v := uv.x, uv.y
+			if u < 0 || v < 0 || u >= photo.width-1 || v >= photo.height-1 {
+				continue
+			}
+			xx := math.Abs(x)
+			alpha := 1 - ramp(.84, 1., math.Hypot(x/74, (y+3)/112))
+			alpha *= 1 - ramp(65, 86, y)
+			alpha *= ramp(.75, 1.14, math.Hypot((xx-32)/18, (y-16)/8.5))
+			alpha *= ramp(.94, 1.25, math.Hypot(x/31, (y+56)/8))
+			var c [3]float64
+			for k := 0; k < 4; k++ {
+				sx, sy := k%2, k/2
+				weight := (1 - math.Abs(u-float64(int(u)+sx))) * (1 - math.Abs(v-float64(int(v)+sy)))
+				r, g, b, _ := img.At(int(u)+sx, int(v)+sy).RGBA()
+				c[0] += float64(r) * weight / 257
+				c[1] += float64(g) * weight / 257
+				c[2] += float64(b) * weight / 257
+			}
+			if alpha > 0 {
+				out.SetNRGBA(i, j, color.NRGBA{uint8(c[0]), uint8(c[1]), uint8(c[2]), uint8(alpha * 255)})
+			}
+		}
+	}
+	file, err := os.Create(dst)
+	check(err)
+	check(png.Encode(file, out))
+	check(file.Close())
+}
+func main() {
+	if len(os.Args) != 6 {
+		panic("usage: fit ID portrait.png landmarks.csv side.png smile.png")
+	}
+	id := os.Args[1]
+	if ok, _ := regexp.MatchString("^[a-z][a-z0-9_-]*$", id); !ok || id == "nobody" {
+		panic("choose a new lowercase character ID")
+	}
+	src, err := os.Open(os.Args[2])
+	check(err)
+	defer src.Close()
+	img, _, err := image.Decode(src)
+	check(err)
+	neutral, base := load("scripts/fit/neutral.csv", 800, 720)
+	facial, photo := load(os.Args[3], float64(img.Bounds().Dx()), float64(img.Bounds().Dy()))
+	s := fit(neutral, facial)
+	root := "characters/rig/subjects"
+	check(os.MkdirAll(root, 0755))
+	tmp, err := os.MkdirTemp(".builds", "fit-")
+	check(err)
+	defer os.RemoveAll(tmp)
+	side := observe(os.Args[4], tmp, "side")
+	smile := observe(os.Args[5], tmp, "smile")
+	rest := calibrate(facial, side, smile, filepath.Join(tmp, "expression.csv"))
+	surface(filepath.Join(tmp, "head.csv"), fit(neutral, rest), base)
+	material(filepath.Join(tmp, "skin.png"), img, s, photo)
+	raw, err := os.ReadFile(os.Args[3])
+	check(err)
+	check(os.WriteFile(filepath.Join(tmp, "landmarks.csv"), raw, 0644))
+	dir := filepath.Join(root, id)
+	check(os.MkdirAll(dir, 0755))
+	for _, name := range []string{"head.csv", "skin.png", "landmarks.csv", "expression.csv"} {
+		check(os.Rename(filepath.Join(tmp, name), filepath.Join(dir, name)))
+	}
+	profile := "characters/profiles/" + id + ".json"
+	if _, err := os.Stat(profile); os.IsNotExist(err) {
+		b, err := json.MarshalIndent(map[string]any{"name": id, "subject": id, "age": 32, "skinRGB": [3]int{1, 1, 1}, "softness": .5, "shape": []int{}}, "", "  ")
+		check(err)
+		check(os.WriteFile(profile, append(b, '\n'), 0644))
+	}
+	fmt.Printf("%s: %d landmarks, 165855 fitted vertices, 480 x 600 colour chart\n", id, len(s))
+}

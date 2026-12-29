@@ -1,0 +1,2 @@
+corner_out_mm:f32,corner_up_mm:f32,lip_gap_mm:f32,lid_close_mm:f32
+4.997,3.638,5.926,1.911

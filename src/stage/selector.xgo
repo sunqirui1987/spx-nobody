@@ -1,0 +1,186 @@
+package stage
+
+import (
+	"github.com/goplus/spx/v4/pkg/spx/pkg/engine"
+	"github.com/sunqirui1987/spx-nobody/characters"
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"math"
+)
+
+const optionFirst = 32
+
+type choice struct {
+	id, name string
+	button   engine.UiNode
+}
+type selector struct {
+	trigger, editor engine.UiNode
+	choices         []choice
+	expanded        bool
+	focus, first    int
+	key             string
+}
+
+// UiNode supplies SPX events. Both hosts feed the same hit testing and draw
+// the results in their existing GPU pass, without a second window or DOM UI.
+func (p *Panel) bind(face *cizici.Live) {
+	p.trigger.OnUiClickEvent = engine.NewEvent0()
+	p.trigger.OnUiClickEvent.Subscribe(func() {
+		p.expanded = !p.expanded
+		p.Editing = false
+		p.focus = 0
+		for i, c := range p.choices {
+			if c.id == face.CharacterID {
+				p.focus = i
+			}
+		}
+		p.first = 0
+		p.reveal()
+	})
+	p.editor.OnUiToggleEvent = engine.NewEvent1[bool]()
+	p.editor.OnUiToggleEvent.Subscribe(func(on bool) { p.Editing = on; p.expanded = false })
+	id := characters.DefaultID
+	for {
+		profile, err := characters.Load(id)
+		if err != nil {
+			panic(err)
+		}
+		p.addChoice(face, id, profile.Name)
+		id = characters.Next(id)
+		if id == characters.DefaultID {
+			break
+		}
+	}
+}
+func (p *Panel) addChoice(face *cizici.Live, id, name string) {
+	button := engine.UiNode{OnUiClickEvent: engine.NewEvent0()}
+	button.OnUiClickEvent.Subscribe(func() {
+		if id != face.CharacterID {
+			p.Replacement = face.SwitchHead(id)
+		}
+		p.expanded = false
+	})
+	p.choices = append(p.choices, choice{id, name, button})
+}
+func (p *Panel) rows() int { return min(len(p.choices), max(1, min(8, int((p.h-92)/40)))) }
+func (p *Panel) reveal() {
+	p.first = max(0, min(p.first, p.focus))
+	if p.focus >= p.first+p.rows() {
+		p.first = p.focus - p.rows() + 1
+	}
+}
+func (p *Panel) menuHit(x, y float64) int {
+	if x < 16 || x > 196 || y < 64 || y > 76+40*float64(p.rows()) {
+		return 0
+	}
+	if y < 70 || y >= 70+40*float64(p.rows()) {
+		return editorBackground
+	}
+	return optionFirst + p.first + int((y-70)/40)
+}
+func (p *Panel) menuKeys(in *Input) {
+	key := ""
+	for _, k := range []string{"Escape", "Enter", "ArrowDown", "ArrowUp"} {
+		if in.Keys[k] {
+			key = k
+			break
+		}
+	}
+	if key != "" && p.key != key {
+		switch {
+		case !p.expanded && !p.Editing && key == "Enter" && len(p.choices) > 1:
+			p.trigger.V_OnUiClick()
+		case key == "Escape":
+			p.expanded = false
+			p.Editing = false
+		case p.expanded && key == "Enter":
+			p.choices[p.focus].button.V_OnUiClick()
+		case p.expanded:
+			n := len(p.choices)
+			step := 1
+			if key == "ArrowUp" {
+				step = -1
+			}
+			p.focus = (p.focus + n + step) % n
+			p.reveal()
+		}
+	}
+	p.key = key
+	if p.expanded {
+		if in.Wheel != 0 {
+			step := 1
+			if in.Wheel > 0 {
+				step = -1
+			}
+			p.first = max(0, min(len(p.choices)-p.rows(), p.first+step))
+			p.focus = max(p.first, min(p.focus, p.first+p.rows()-1))
+		}
+		in.Keys = nil
+		in.Wheel = 0
+	}
+}
+func (p *Panel) designWidth() float64 {
+	if p.w < 440 {
+		return 40
+	}
+	return 86
+}
+func (p *Panel) nameWidth() float64 { return math.Min(150, math.Max(106, p.w-222)) }
+func (p *Panel) toolbar(face *cizici.Live) {
+	p.cx, p.cy, p.opacity = 0, 0, 1
+	w := p.nameWidth()
+	p.surface(16, 15, w, 40, 12, p.hover == characterControl || p.expanded)
+	p.stroke(37, 31, 37, 31, .9, 4, accent[0], accent[1], accent[2], 1)
+	p.rule(29.5, 42, 31, 39.5, .9, accent)
+	p.rule(31, 39.5, 34, 38, .9, accent)
+	p.rule(34, 38, 40, 38, .9, accent)
+	p.rule(40, 38, 43, 39.5, .9, accent)
+	p.rule(43, 39.5, 44.5, 42, .9, accent)
+	name := face.Profile.Name
+	if face.CharacterID == "custom" {
+		name = "自定义"
+	}
+	p.text(55, 35, 14, fitName(name, w-68, 14), paper)
+	sign := 1.
+	if p.expanded {
+		sign = -1
+	}
+	p.rule(w-9, 35-sign*2, w-5, 35+sign*2, .9, muted)
+	p.rule(w-5, 35+sign*2, w-1, 35-sign*2, .9, muted)
+	left := w + 24
+	p.surface(left, 15, p.designWidth(), 40, 12, p.Editing || p.hover == designControl)
+	p.cx, p.cy = left+20, 35
+	p.icon(designControl)
+	p.cx, p.cy = 0, 0
+	if p.designWidth() > 40 {
+		p.text(left+38, 35, 14, "捏脸", paper)
+	}
+	if !p.expanded {
+		return
+	}
+	h := 12 + 40*float64(p.rows())
+	p.surface(16, 64, 180, h, 14, false)
+	for j := 0; j < p.rows(); j++ {
+		i := j + p.first
+		item := p.choices[i]
+		y := 90 + 40*float64(j)
+		current := face.CharacterID == item.id
+		color := paper
+		if current {
+			color = accent
+			p.box(22, y-18, 168, 36, 9, selected, 1)
+		}
+		if p.hover == optionFirst+i || (p.hover < optionFirst && p.focus == i && !current) {
+			p.box(22, y-18, 168, 36, 9, paper, .07)
+		}
+		p.text(35, y, 14, fitName(item.name, 117, 14), color)
+		if current {
+			p.rule(162, y, 166, y+4, 1, accent)
+			p.rule(166, y+4, 174, y-4, 1, accent)
+		}
+	}
+	if p.rows() < len(p.choices) {
+		step := (h - 18) / float64(len(p.choices))
+		p.box(191, 73+step*float64(p.first), 2, step*float64(p.rows()), 1, muted, .75)
+	}
+}

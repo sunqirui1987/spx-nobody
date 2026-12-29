@@ -12,6 +12,8 @@ type pointer struct {
 	x, y float64
 }
 type canvasInput struct {
+	pressed               int
+	width, height         float64
 	X, Y, Wheel           float64
 	Buttons               int
 	Keys                  map[string]bool
@@ -72,6 +74,7 @@ func input() *canvasInput {
 			c.started = e.Get("timeStamp").Float()
 			c.main = p
 			c.Buttons = e.Get("buttons").Int()
+			c.pressed = c.Buttons
 		} else if c.extra.id == 0 && p.id != c.main.id {
 			c.extra = p
 			c.gap = 0
@@ -119,7 +122,7 @@ func input() *canvasInput {
 		c.Keys[code] = true
 	})
 	listen(window, "keyup", func(e js.Value) { delete(c.Keys, e.Get("code").String()) })
-	listen(window, "blur", func(js.Value) { clear(c.Keys); clearAll() })
+	listen(window, "blur", func(js.Value) { clear(c.Keys); c.pressed = 0; clearAll() })
 	listen(window, "resize", func(js.Value) { c.resize = true })
 	c.tick = js.FuncOf(func(_ js.Value, args []js.Value) any { c.frames <- args[0].Float(); return nil })
 	return c

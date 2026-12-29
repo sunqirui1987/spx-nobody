@@ -1,28 +1,141 @@
 package cizici
 
-import "github.com/sunqirui1987/spx-nobody/internal/anatomy"
+import "github.com/sunqirui1987/spx-nobody/characters"
+import "github.com/sunqirui1987/spx-nobody/src/kafes"
 
 // The measured head and the XGo subdivision share topology and UV charts.
 func MeasuredLive() (*Live, Geometry) {
-	data := anatomy.Sections()
-	m := NewMesh()
-	m.Base = anatomy.Floats(data["age58"])
-	m.Region = data["bolge"]
-	for a, name := range []string{"age8", "age24", "age90"} {
-		for j, q := range anatomy.Floats(data[name]) {
-			m.Delta[a*len(m.Base)+j] = q - m.Base[j]
-		}
+	return Character(characters.DefaultID)
+}
+func Character(id string) (*Live, Geometry) {
+	profile, err := characters.Load(id)
+	if err != nil {
+		panic(err)
 	}
-	for i, name := range []string{"kas_L", "kas_R", "sac", "biyik", "cenesakal", "yanaksakal"} {
-		m.Mask[i] = anatomy.Floats(data[name])
+	return FromProfile(id, profile)
+}
+func FromProfile(id string, profile characters.Profile) (*Live, Geometry) {
+	data := characters.Sections()
+	m := assembleMesh(kafes.Topology(), false)
+	actor := characters.Floats(data["subject_"+profile.Subject])
+	copy(m.Base, actor)
+	profile.Deform(m.Base)
+	m.placeEyes(profile.EyeOffsetMM)
+	m.Region = data["region"]
+	adult := characters.Floats(data["growth58"])
+	young := characters.Floats(data["growth8"])
+	older := characters.Floats(data["growth90"])
+	n := len(m.Base)
+	for j, x := range adult {
+		m.Base[j] += x
+		m.Delta[j] = young[j] - x
+		m.Delta[n+j] = -x
+		m.Delta[2*n+j] = older[j] - x
+	}
+	for i, name := range []string{"leftBrow", "rightBrow", "scalp", "moustache", "chinBeard", "cheekBeard"} {
+		m.Mask[i] = characters.Floats(data[name])
 	}
 	l, g := prepareLive(m, false)
 	l.referenceGrip = true
-	lip, jaw := anatomy.Floats(data["lip"]), anatomy.Floats(data["cene"])
+	l.CharacterID = id
+	l.SetAge(profile.Age, true)
+	l.Profile = profile
+	l.Original = profile
+	l.expression = [4]float32{1, 2.5, 3.1, 0}
+	copy(l.expression[:], characters.Floats(data["expression_"+profile.Subject]))
+	lip, jaw := characters.Floats(data["lip"]), characters.Floats(data["jaw"])
 	for i := range m.Region {
 		r := g.Rest[40*i:]
+		for k, tint := range profile.SkinRGB {
+			r[32+k] *= tint
+		}
 		r[3], r[7], r[11], r[15], r[19] = m.UV[2*i], m.UV[2*i+1], jaw[i], lip[4*i], lip[4*i+1]
 		r[23], r[27] = lip[4*i+2], lip[4*i+3]
 	}
+	l.chart = profile.BindSkin(characters.Floats(data["chart_"+profile.Subject]), g.Rest)
+	if profile.Subject != characters.DefaultID {
+		m.bindLashes(g.Rest, data["strands"])
+	}
+	l.rest = g.Rest[:40*len(m.Region)]
+	l.Home()
 	return l, g
+}
+
+// Move the entire orbit with the globe. Keep the lid margins rigid and
+// taper into the brow and cheek before computing the normals.
+func (m *Mesh) placeEyes(offset [2]float32) {
+	if offset == [2]float32{} {
+		return
+	}
+	for side, center := range m.Eyes[1] {
+		dx, dy := float64(offset[0])*.001, float64(offset[1])*.001
+		if center[0] < 0 {
+			dx = -dx
+		}
+		for age := range m.Eyes {
+			m.Eyes[age][side][0] += dx
+			m.Eyes[age][side][1] += dy
+		}
+		for i := 0; i < len(m.Base); i += 3 {
+			x, y, z := float64(m.Base[i])-center[0], float64(m.Base[i+1])-center[1], float64(m.Base[i+2])-center[2]-.010
+			r2 := x*x + y*y + z*z
+			const inner2, outer2 = .017 * .017, .031 * .031
+			if r2 >= outer2 {
+				continue
+			}
+			t := min(1., (outer2-r2)/(outer2-inner2))
+			w := t * t * (3. - 2.*t)
+			m.Base[i] += float32(w * dx)
+			m.Base[i+1] += float32(w * dy)
+		}
+	}
+}
+
+// Keep just two prepared heads. The shared rig and clothes never change.
+// An imported design can be discarded when switching back to a built-in head.
+type preparedHead struct {
+	chart      [4]float32
+	expression [4]float32
+	id         string
+	profile    characters.Profile
+	mesh       *Mesh
+	rest       []float32
+}
+
+func (l *Live) head() *preparedHead {
+	return &preparedHead{l.chart, l.expression, l.CharacterID, l.Original, l.M, l.rest}
+}
+
+func (l *Live) PrepareHead(id string) {
+	if id != l.CharacterID && (l.spare == nil || l.spare.id != id) {
+		next, _ := Character(id)
+		l.spare = next.head()
+	}
+}
+
+func (l *Live) SwitchHead(id string) []float32 {
+	if id == l.CharacterID {
+		return nil
+	}
+	l.PrepareHead(id)
+	return l.applyHead(l.spare)
+}
+
+func (l *Live) ImportHead(p characters.Profile) []float32 {
+	next, _ := FromProfile("custom", p)
+	l.SetAge(p.Age, true)
+	return l.applyHead(next.head())
+}
+
+// Swap only the head resource. The camera, temperature, animation clock,
+// interaction state and GPU clothing vertices all stay in the same scene.
+func (l *Live) applyHead(next *preparedHead) []float32 {
+	if l.CharacterID != "custom" {
+		l.spare = l.head()
+	}
+	l.M, l.rest = next.mesh, next.rest
+	l.expression = next.expression
+	l.chart = next.chart
+	l.Profile, l.Original, l.CharacterID = next.profile, next.profile, next.id
+	return l.rest
 }

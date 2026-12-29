@@ -1,0 +1,184 @@
+package characters
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"path"
+	"strings"
+	"sync"
+	"unsafe"
+)
+
+const DefaultID = "nobody"
+
+type Profile struct {
+	Subject      string     `json:"subject,omitempty"`
+	Softness     float32    `json:"softness"`
+	HairLiftMM   float32    `json:"hairLiftMM"`
+	Smile        float32    `json:"smile"`
+	Gloss        float32    `json:"gloss"`
+	HairPartMM   float32    `json:"hairPartMM"`
+	Fringe       float32    `json:"fringe"`
+	Wave         float32    `json:"wave"`
+	EyeOffsetMM  [2]float32 `json:"eyeOffsetMM"`
+	EyeTiltMM    float32    `json:"eyeTiltMM"`
+	Gender       string     `json:"gender"`
+	HairLengthMM float32    `json:"hairLengthMM"`
+	Beard        float32    `json:"beard"`
+	LipTint      float32    `json:"lipTint"`
+	BrowDensity  float32    `json:"browDensity"`
+	Name         string     `json:"name"`
+	Age          float64    `json:"age"`
+	SkinRGB      [3]float32 `json:"skinRGB"`
+	IrisBrown    float32    `json:"irisBrown"`
+	HairMelanin  float32    `json:"hairMelanin"`
+	CheeksMM     float32    `json:"cheeksMM"`
+	JawMM        float32    `json:"jawMM"`
+	NoseMM       float32    `json:"noseMM"`
+	SkinTone     float32    `json:"skinTone"`
+	Shape        []Landmark `json:"shape"`
+}
+type Landmark struct {
+	Region   string     `json:"region"`
+	CenterMM [3]float32 `json:"centerMM"`
+	OffsetMM [3]float32 `json:"offsetMM"`
+	RadiusMM float32    `json:"radiusMM"`
+}
+
+func (p Profile) JSON() []byte {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	return append(b, '\n')
+}
+
+func Load(id string) (Profile, error) {
+	var p Profile
+	if path.Base(id) != id {
+		return p, fmt.Errorf("invalid character %q", id)
+	}
+	b, err := assets.ReadFile("profiles/" + id + ".json")
+	if err != nil {
+		return p, err
+	}
+	return Parse(id, b)
+}
+
+func Parse(id string, b []byte) (Profile, error) {
+	p := Profile{Subject: DefaultID, SkinRGB: [3]float32{1, 1, 1}, BrowDensity: 1, Age: 32}
+	if len(b) > 65536 || !json.Valid(b) {
+		return p, fmt.Errorf("invalid profile JSON: %s", id)
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil {
+		return p, err
+	}
+	if err := checkSubject(p.Subject); err != nil {
+		return p, err
+	}
+	if p.Softness < 0 || p.Softness > 1 || p.HairLiftMM < 0 || p.HairLiftMM > 35 || p.Smile < 0 || p.Smile > 1 || p.Gloss < 0 || p.Gloss > 1 {
+		return p, fmt.Errorf("invalid appearance in %s", id)
+	}
+	if p.HairPartMM < -25 || p.HairPartMM > 25 || p.EyeTiltMM < -2 || p.EyeTiltMM > 2 || p.Fringe < 0 || p.Fringe > 1 || p.Wave < 0 || p.Wave > 1 || p.HairLengthMM < 0 || p.HairLengthMM > 280 || p.Beard < 0 || p.Beard > 1 || p.BrowDensity < 0 || p.BrowDensity > 1 || p.LipTint < 0 || p.LipTint > 1 || len(p.Shape) > 64 {
+		return p, fmt.Errorf("invalid style in %s", id)
+	}
+	if p.Name == "" || p.Age < 8 || p.Age > 90 || p.IrisBrown < 0 || p.IrisBrown > 1 || p.HairMelanin < 0 || p.HairMelanin > 1 {
+		return p, fmt.Errorf("invalid character settings in %s", id)
+	}
+	for _, d := range p.EyeOffsetMM {
+		if d < -5 || d > 5 {
+			return Profile{}, fmt.Errorf("eye offset outside ±5 mm")
+		}
+	}
+	if p.CheeksMM < -8 || p.CheeksMM > 8 || p.JawMM < -10 || p.JawMM > 10 || p.NoseMM < -6 || p.NoseMM > 6 || p.SkinTone < -1 || p.SkinTone > 1 {
+		return p, fmt.Errorf("design values outside the supported range in %s", id)
+	}
+	for _, v := range p.SkinRGB {
+		if v <= 0 || v > 3 {
+			return p, fmt.Errorf("invalid skinRGB in %s", id)
+		}
+	}
+	for _, v := range p.Shape {
+		for j, x := range v.OffsetMM {
+			if x < -30 || x > 30 || v.CenterMM[j] < -500 || v.CenterMM[j] > 500 {
+				return p, fmt.Errorf("invalid landmark %s", v.Region)
+			}
+		}
+		if v.RadiusMM <= 0 || v.RadiusMM > 500 {
+			return p, fmt.Errorf("invalid radius for %s", v.Region)
+		}
+	}
+	return p, nil
+}
+
+// Deform applies mirrored, smoothly tapered offsets before normal generation.
+// The same displacement is shared by all four ages. The rig remains immutable.
+func (p Profile) Deform(xyz []float32) {
+	for i := 0; i < len(xyz); i += 3 {
+		x, y, z := xyz[i]*1000, xyz[i+1]*1000, xyz[i+2]*1000
+		sign := float32(1)
+		if x < 0 {
+			sign = -1
+			x = -x
+		}
+		for _, l := range p.Shape {
+			dx, dy, dz := x-l.CenterMM[0], y-l.CenterMM[1], z-l.CenterMM[2]
+			t := 1 - (dx*dx+dy*dy+dz*dz)/(l.RadiusMM*l.RadiusMM)
+			if t <= 0 {
+				continue
+			}
+			w := t * t * .001
+			// A lateral offset must vanish on the mirror plane even if
+			// the brush extends past it, otherwise the two sides cross.
+			t = min(float32(1), x/(.5*l.RadiusMM))
+			xyz[i] += sign * w * l.OffsetMM[0] * t * (2 - t)
+			xyz[i+1] += w * l.OffsetMM[1]
+			xyz[i+2] += w * l.OffsetMM[2]
+		}
+	}
+}
+
+var once sync.Once
+var sections map[string][]byte
+
+// Sections returns read-only GPU resources shared by every character.
+func Sections() map[string][]byte {
+	once.Do(func() {
+		sections = make(map[string][]byte)
+		entries, err := assets.ReadDir("compiled")
+		if err != nil {
+			panic(err)
+		}
+		for _, e := range entries {
+			b, err := assets.ReadFile("compiled/" + e.Name())
+			if err != nil {
+				panic(err)
+			}
+			sections[strings.TrimSuffix(e.Name(), ".raw")] = b
+		}
+	})
+	return sections
+}
+func Floats(b []byte) []float32 {
+	if len(b)%4 != 0 {
+		panic("invalid float32 buffer")
+	}
+	return unsafe.Slice((*float32)(unsafe.Pointer(unsafe.SliceData(b))), len(b)/4)
+}
+
+// Next follows the stable filename order of the embedded profile directory.
+func Next(id string) string {
+	files, err := assets.ReadDir("profiles")
+	if err != nil {
+		panic(err)
+	}
+	for i, f := range files {
+		if f.Name() == id+".json" {
+			return strings.TrimSuffix(files[(i+1)%len(files)].Name(), ".json")
+		}
+	}
+	return DefaultID
+}

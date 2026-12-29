@@ -8,7 +8,7 @@ import (
 
 type liquidStages struct {
 	pour, hash, gather, pressure, correct, update, contact, runoff stage
-	liquidDepth, column, refract                                   stage
+	liquidDepth, column, refract, refractWithRain                  stage
 
 	attachments [4]js.Value
 	format      string
@@ -29,6 +29,7 @@ func (r *renderer) liquidSize(w, h int) {
 		r.liquidDepth = r.makeStage(r.liquidDepth.pipe, 0, 5, 8)
 		r.column = r.makeStage(r.column.pipe, 0, 5, 8)
 		r.refract = r.makeStage(r.refract.pipe, 0, 33, 34, 35)
+		r.refractWithRain = r.makeStage(r.refractWithRain.pipe, 0, 33, 34, 35)
 	}
 }
 func (r *renderer) liquidSetup(buffer func(int, int, []byte) js.Value, code func(string) object, format string) {
@@ -56,20 +57,23 @@ func (r *renderer) liquidSetup(buffer func(int, int, []byte) js.Value, code func
 	r.contact = compute("contactWater", 0, 5, 7, 29, 30)
 	r.runoff = compute("runoff", 0, 31, 32)
 	depth := object{"format": "depth24plus", "depthCompare": "less", "depthWriteEnabled": true}
-	pipeline := func(vertex, fragment, topology string, targets []any, useDepth bool, bindings ...int) stage {
+	pipeline := func(vertex, fragment, topology string, targets []any, depthStencil object, bindings ...int) stage {
 		frag := code(fragment)
 		frag["targets"] = targets
 		desc := object{"layout": "auto", "vertex": code(vertex), "fragment": frag, "primitive": object{"topology": topology}}
-		if useDepth {
-			desc["depthStencil"] = depth
+		if depthStencil != nil {
+			desc["depthStencil"] = depthStencil
 		}
 		return r.makeStage(r.device.Call("createRenderPipeline", desc), bindings...)
 	}
-	r.cameraDepth = pipeline("contactVertex", "contactPixel", "triangle-list", []any{object{"format": "rg16float"}}, true, 0, 3)
-	r.liquidDepth = pipeline("waterVertex", "waterDepth", "triangle-strip", []any{}, true, 0, 5, 8)
+	r.cameraDepth = pipeline("contactVertex", "contactPixel", "triangle-list", []any{object{"format": "rg16float"}}, depth, 0, 3)
+	r.liquidDepth = pipeline("waterVertex", "waterDepth", "triangle-strip", []any{}, depth, 0, 5, 8)
 	add := object{"srcFactor": "one", "dstFactor": "one"}
-	r.column = pipeline("waterVertex", "waterColumn", "triangle-strip", []any{object{"format": "r16float", "blend": object{"color": add, "alpha": add}}}, false, 0, 5, 8)
-	r.refract = pipeline("background", "refractWater", "triangle-strip", []any{object{"format": format}}, false, 0, 33, 34, 35)
+	r.column = pipeline("waterVertex", "waterColumn", "triangle-strip", []any{object{"format": "r16float", "blend": object{"color": add, "alpha": add}}}, nil, 0, 5, 8)
+	color := []any{object{"format": format}}
+	r.refract = pipeline("background", "refractWater", "triangle-strip", color, nil, 0, 33, 34, 35)
+	readOnlyDepth := object{"format": "depth24plus", "depthCompare": "always", "depthWriteEnabled": false}
+	r.refractWithRain = pipeline("background", "refractWater", "triangle-strip", color, readOnlyDepth, 0, 33, 34, 35)
 }
 func clearColor(v js.Value) object {
 	return object{"view": v, "loadOp": "clear", "storeOp": "store", "clearValue": []any{0, 0, 0, 0}}
@@ -103,7 +107,7 @@ func (r *renderer) advanceFilm(e js.Value) {
 	film.Call("end")
 	e.Call("copyBufferToBuffer", r.buffers[32], 0, r.buffers[30], 0, 512*512*4)
 }
-func (r *renderer) drawWater(e, view js.Value) {
+func (r *renderer) drawWater(e js.Value) {
 	z := object{"view": r.buffers[33], "depthLoadOp": "clear", "depthClearValue": 1, "depthStoreOp": "store"}
 	p := e.Call("beginRenderPass", object{"colorAttachments": []any{}, "depthStencilAttachment": z})
 	r.liquidDepth.bind(p)
@@ -112,9 +116,5 @@ func (r *renderer) drawWater(e, view js.Value) {
 	p = e.Call("beginRenderPass", object{"colorAttachments": []any{clearColor(r.buffers[35])}})
 	r.column.bind(p)
 	p.Call("draw", 4, su.Count)
-	p.Call("end")
-	p = e.Call("beginRenderPass", object{"colorAttachments": []any{clearColor(view)}})
-	r.refract.bind(p)
-	p.Call("draw", 4)
 	p.Call("end")
 }

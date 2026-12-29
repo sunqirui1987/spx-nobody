@@ -1,10 +1,11 @@
 package browser
 
 import (
-	"github.com/sunqirui1987/spx-nobody/src/sayfa"
-	"math"
-
 	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	app "github.com/sunqirui1987/spx-nobody/src/stage"
+	"math"
+	"strconv"
+	"syscall/js"
 )
 
 func Run(face *cizici.Live, geometry cizici.Geometry, programs string) {
@@ -13,26 +14,27 @@ func Run(face *cizici.Live, geometry cizici.Geometry, programs string) {
 	r := setup(geometry, c, ui.light, programs)
 	geometry = cizici.Geometry{}
 	first := true
-	for {
-		dt := math.Min(.1, c.Next())
-		in := sayfa.ReadInput(c.X, c.Y, c.Buttons, c.Keys, &c.Wheel, dt)
-		if c.resize || (!ui.light && r.quality.Sample(dt)) {
-			r.resize(c, ui.light)
+	scene := app.Open(face, func(frame []float32, p *app.Panel) {
+		if p.Export != nil {
+			link := document.Call("createElement", "a")
+			link.Set("href", "data:application/json;charset=utf-8,"+window.Call("encodeURIComponent", string(p.Export)).String())
+			link.Set("download", face.CharacterID+"-design.json")
+			link.Call("click")
+			p.Export = nil
 		}
-		if !ui.enabled || (ui.light && in.Tool == 2) {
-			in.Tool = 0
+		if p.Replacement != nil {
+			b := bytesOf(p.Replacement)
+			raw := window.Get("Uint8Array").New(len(b))
+			js.CopyBytesToJS(raw, b)
+			r.queue.Call("writeBuffer", r.buffers[1], 0, raw)
+			p.Replacement = nil
 		}
-		if c.cancel {
-			in.Rotate = false
-			in.Left = false
-			c.cancel = false
+		if ui.raining != p.Rain {
+			ui.raining = p.Rain
+			element("rain").Call("setAttribute", "aria-pressed", strconv.FormatBool(p.Rain))
 		}
-		face.Second(c.extra.x, c.extra.y, c.extra.id != 0 && !c.pinch, dt)
-		frame := face.Tick(in, dt)
-		if ui.light {
-			frame[51] = 0
-		}
-		r.draw(frame, ui.raining)
+		r.overlay = p.Lines
+		r.draw(frame, p.Rain)
 		ui.update(face, frame, c)
 		if first {
 			element("stage").Set("hidden", false)
@@ -40,5 +42,38 @@ func Run(face *cizici.Live, geometry cizici.Geometry, programs string) {
 			ui.bar.Set("hidden", false)
 			first = false
 		}
+	})
+	defer scene.Close()
+	ui.panel = &scene.HUD
+	listen(window, "dragover", func(e js.Value) { e.Call("preventDefault") })
+	listen(window, "drop", func(e js.Value) {
+		e.Call("preventDefault")
+		files := e.Get("dataTransfer").Get("files")
+		if files.Length() != 1 {
+			return
+		}
+		file := files.Index(0)
+		if file.Get("size").Int() > 65536 {
+			window.Call("alert", "角色 JSON 不能超过 64 KB")
+			return
+		}
+		go func() {
+			text := await(file.Call("text"))
+			if err := scene.LoadProfile([]byte(text.String())); err != nil {
+				window.Call("alert", err.Error())
+			}
+		}()
+	})
+	scene.Light = ui.light
+	scene.HUD.Disabled, scene.HUD.Light, scene.HUD.Record = !ui.enabled, ui.light, ui.record
+	for {
+		dt := math.Min(.1, c.Next())
+		if c.resize || (!ui.light && r.quality.Sample(dt)) {
+			r.resize(c, ui.light)
+		}
+		scene.Step(app.Input{Width: c.width, Height: c.height, X: c.X, Y: c.Y, Buttons: c.Buttons | c.pressed, Keys: c.Keys, Wheel: c.Wheel, Cancel: c.cancel, SecondX: c.extra.x, SecondY: c.extra.y, Second: c.extra.id != 0 && !c.pinch}, dt)
+		c.pressed = 0
+		c.Wheel = 0
+		c.cancel = false
 	}
 }

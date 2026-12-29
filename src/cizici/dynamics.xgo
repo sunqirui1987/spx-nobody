@@ -29,7 +29,7 @@ func (r *Dynamics) Expressions(v []float32) []float32 {
 	t := float64(v[15])
 	cold, wind, shut, shock := v[68], v[35], v[23], v[43]
 	smile := float32(math.Max(0, math.Sin(t*.69)))*.16 + .09*v[24] + .064*v[25]
-	opening := .145*shock + .006*v[24] + .005*v[25] + .012*v[69] + .008*cold*float32(1+math.Sin(t*37))
+	opening := .030*v[94] + .145*shock + .006*v[24] + .005*v[25] + .012*v[69] + .008*cold*float32(1+math.Sin(t*37))
 	for _, offset := range []int{28, 36} {
 		if math.Abs(float64(v[offset])) < .033 && v[offset+1] < -.036 && v[offset+1] > -.077 && v[offset+2] > .065 {
 			opening += float32(math.Min(.22, math.Max(0, float64(-v[offset+5]*7))))

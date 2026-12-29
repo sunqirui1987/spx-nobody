@@ -1,0 +1,18 @@
+{
+  "name": "Studio",
+  "subject": "nobody",
+  "age": 36,
+  "skinRGB": [1, 1, 1],
+  "cheeksMM": 1.5,
+  "noseMM": -1.2,
+  "skinTone": 0.15,
+  "irisBrown": 0.68,
+  "softness": 0.24,
+  "hairMelanin": 0.75,
+  "browDensity": 0.72,
+  "eyeOffsetMM": [-1, 0],
+  "smile": 0.3,
+  "shape": [
+    {"region": "jaw angle", "centerMM": [48, -58, 48], "radiusMM": 37, "offsetMM": [-4, 1, 0]}
+  ]
+}

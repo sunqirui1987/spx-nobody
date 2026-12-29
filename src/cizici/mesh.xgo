@@ -14,17 +14,22 @@ type Mesh struct {
 }
 
 func NewMesh() *Mesh {
-	m := &Mesh{Head: kafes.Build(), Color: doku.SkinTone()}
+	return assembleMesh(kafes.Build(), true)
+}
+func assembleMesh(head *kafes.Head, example bool) *Mesh {
+	m := &Mesh{Head: head, Color: doku.SkinTone()}
 	n := len(m.Region)
 	adult := [2][3]float64{{.032403, .016502, .074472}, {-.031392, .015216, .074696}}
 	m.Eyes = [4][2][3]float64{{{.0284398, .0146382, .0711356}, {-.0289053, .0137496, .0704246}}, adult, adult, {{.033343, .016582, .077992}, {-.031672, .016506, .076306}}}
-	for i := range m.Mask {
-		m.Mask[i] = make([]float32, n)
-	}
+	if example {
+		for i := range m.Mask {
+			m.Mask[i] = make([]float32, n)
+		}
 
-	for i, r := range m.Region {
-		v := m.Base[3*i:]
-		kil.Growth(m.Mask, i, r, float64(v[0])*1000, float64(v[1])*1000, float64(v[2])*1000)
+		for i, r := range m.Region {
+			v := m.Base[3*i:]
+			kil.Growth(m.Mask, i, r, float64(v[0])*1000, float64(v[1])*1000, float64(v[2])*1000)
+		}
 	}
 	for i := range m.Shirt {
 		m.Shirt[i] = giysi.Pattern(i == 1)

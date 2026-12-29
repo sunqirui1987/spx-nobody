@@ -1,0 +1,303 @@
+package stage
+
+import (
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"github.com/sunqirui1987/spx-nobody/src/sayfa"
+	"github.com/sunqirui1987/spx-nobody/src/yas"
+	"math"
+	"strconv"
+)
+
+// Positions and hit areas use window points, independent of the 3D pixel budget.
+const (
+	ageControl       = 4
+	tempControl      = 5
+	homeControl      = 6
+	soundControl     = 7
+	rainControl      = 8
+	characterControl = 9
+	designControl    = 10
+)
+
+type Panel struct {
+	selector
+	page                                 int
+	Editing                              bool
+	Export                               []byte
+	Disabled, Light, Record, Rain, Sound bool
+	Lines                                []float32
+	Replacement                          []float32
+	down                                 bool
+	capture, hover                       int
+	w, h, ageWidth, tempHeight           float64
+	cx, cy, opacity                      float64
+}
+
+func (p *Panel) center(id int) (float64, float64) {
+	switch id {
+	case ageControl:
+		return p.w * .5, p.h - 36
+	case tempControl:
+		return 28.8, p.h * .5
+	case homeControl, soundControl, rainControl:
+		return p.w - 34.8 - 49.6*float64(rainControl-id), 34.8
+	case designControl:
+		return p.nameWidth() + 24 + p.designWidth()/2, 35
+	case characterControl:
+		return 16 + p.nameWidth()/2, 35
+	}
+	return p.w - 34.8, p.h*.5 + 49.6*float64(id-2)
+}
+func (p *Panel) visible(i int) bool {
+	if p.Editing && (i == tempControl || i == ageControl && p.h < 416) {
+		return false
+	}
+	if i == characterControl && len(p.choices) < 2 {
+		return false
+	}
+	if p.Disabled && (i <= 3 || i == tempControl || i == rainControl) {
+		return false
+	}
+	return i != 2 || !p.Light
+}
+func (p *Panel) hit(x, y float64) int {
+	if p.expanded {
+		if row := p.menuHit(x, y); row != 0 {
+			return row
+		}
+	}
+	if p.Editing && x >= 16 && x <= 264 && y >= 64 && y <= 350 {
+		return editHit(x, y)
+	}
+	for i := 1; i <= designControl; i++ {
+		if !p.visible(i) {
+			continue
+		}
+		a, b := p.center(i)
+		dx, dy := math.Abs(a-x), math.Abs(b-y)
+		switch i {
+		case characterControl:
+			if dx <= p.nameWidth()/2 && dy <= 20 {
+				return i
+			}
+		case designControl:
+			if dx <= p.designWidth()/2 && dy <= 20 {
+				return i
+			}
+		case ageControl:
+			if dx <= p.ageWidth/2+60 && dy <= 20 {
+				if dx > p.ageWidth/2+6 {
+					return editorBackground
+				}
+				return i
+			}
+		case tempControl:
+			if dx <= 18 && dy <= p.tempHeight/2+6 {
+				return i
+			}
+		default:
+			if dx*dx+dy*dy <= 22*22 {
+				return i
+			}
+		}
+	}
+	return 0
+}
+func (p *Panel) handle(face *cizici.Live, in *Input) {
+	p.w, p.h = in.Width, in.Height
+	p.ageWidth = math.Min(368, .52*p.w) - 12
+	p.tempHeight = math.Min(240, .4*p.h) - 12
+	p.ageWidth = math.Max(1, p.ageWidth)
+	p.tempHeight = math.Max(1, p.tempHeight)
+	hx, hy := sayfa.ViewHalfSize(p.w, p.h)
+	x, y := (.5+(in.X-400)/(2*hx))*p.w, (.5+(in.Y-360)/(2*hy))*p.h
+	age, _, _, hidden := face.Status()
+	p.hover = 0
+	if hidden {
+		p.expanded = false
+	} else {
+		p.menuKeys(in)
+		p.hover = p.hit(x, y)
+	}
+	down := in.Buttons&1 != 0
+	if down && !p.down {
+		p.capture = p.hover
+		if p.expanded && p.capture != characterControl && p.capture < optionFirst {
+			p.expanded = false
+			if p.capture != designControl {
+				p.capture = editorBackground
+			}
+		}
+		if p.capture >= optionFirst {
+			p.choices[p.capture-optionFirst].button.V_OnUiClick()
+		}
+		switch p.capture {
+		case 1, 2, 3:
+			face.ToggleTool(p.capture)
+		case homeControl:
+			face.Home()
+		case soundControl:
+			p.Sound = !p.Sound
+		case rainControl:
+			p.Rain = !p.Rain
+		case designControl:
+			p.editor.V_OnUiToggle(!p.Editing)
+		case tabFirst, tabFirst + 1, tabFirst + 2:
+			p.page = p.capture - tabFirst
+		case saveDesign:
+			design := face.Profile
+			design.Age = age
+			p.Export = design.JSON()
+		case resetDesign:
+			face.Profile = face.Original
+			face.SetAge(face.Profile.Age, true)
+		case characterControl:
+			p.trigger.V_OnUiClick()
+		}
+	}
+	if p.capture != 0 {
+		in.Buttons = 0
+		in.Second = false
+		if down && p.capture >= editFirst && p.capture < editFirst+6 {
+			p.editValue(&face.Profile, p.capture-editFirst, x)
+		}
+		if p.capture == ageControl {
+			if down {
+				face.SetAge(sliderValue(8, 90, 49+82*(x-p.w*.5)/p.ageWidth, false), false)
+			} else {
+				face.SetAge(yas.Snap(age), false)
+			}
+		}
+		if down && p.capture == tempControl {
+			face.Temperature(sliderValue(-15, 45, 15-60*(y-p.h*.5)/p.tempHeight, true))
+		}
+		if !down {
+			p.capture = 0
+		}
+	}
+	p.down = down
+}
+
+// Each instance is a line capsule, disc or ring, in three vec4s.
+func (p *Panel) stroke(x, y, u, v, r, ring, red, green, blue, alpha float64) {
+	p.Lines = append(p.Lines, float32(x+p.cx), float32(y+p.cy), float32(u+p.cx), float32(v+p.cy),
+		float32(red), float32(green), float32(blue), float32(alpha*p.opacity),
+		float32(r), float32(ring), float32(p.w), float32(p.h))
+}
+func (p *Panel) path(points ...float64) {
+	for i := 2; i < len(points); i += 2 {
+		p.stroke(points[i-2], points[i-1], points[i], points[i+1], .88, 0, .95, .94, .92, 1)
+	}
+}
+func (p *Panel) circle(x, y, r, width float64) { p.stroke(x, y, x, y, width, r, .95, .94, .92, 1) }
+func (p *Panel) icon(i int) {
+	switch i {
+	case 1:
+		p.circle(0, 0, 4.6, .86)
+		for j := 0; j < 8; j++ {
+			a := math.Pi * float64(j) / 4
+			x, y := math.Cos(a), math.Sin(a)
+			p.path(7.5*x, 7.5*y, 10.2*x, 10.2*y)
+		}
+	case 2:
+		p.path(0, -10, -4, -4, -6, 0, -6, 4, -4, 7, 0, 9, 4, 7, 6, 4, 6, 0, 4, -4, 0, -10)
+		p.path(-3, 3, -2, 5, 0, 6)
+	case 3:
+		p.path(-9, -4, 1, -4, 3, -5, 4, -7, 3, -9, 1, -10, -1, -9, -2, -7)
+		p.path(-10, 0, 7, 0, 9, -1, 10, -3, 9, -5, 7, -6)
+		p.path(-7, 4, 3, 4, 5, 5, 6, 7, 5, 9, 3, 10, 1, 9, 0, 7)
+	case homeControl:
+		for j := 0; j < 16; j++ {
+			a, b := float64(j)*.32-2.72, float64(j+1)*.32-2.72
+			p.path(8*math.Cos(a), 8*math.Sin(a), 8*math.Cos(b), 8*math.Sin(b))
+		}
+		p.path(-8, -9, -8, -3, -2, -3)
+	case soundControl:
+		p.path(-9, -3, -5, -3, 0, -8, 0, 8, -5, 3, -9, 3, -9, -3)
+		if p.Sound {
+			p.path(4, -4, 6, 0, 4, 4)
+			p.path(7, -7, 10, 0, 7, 7)
+		} else {
+			p.path(4, -2, 9, 3)
+			p.path(9, -2, 4, 3)
+		}
+	case rainControl:
+		p.path(-5, 2, -8, 2, -10, 0, -10, -3, -8, -6, -5, -6, -3, -9, 0, -10, 3, -9, 5, -5, 8, -4, 10, -2, 10, 0, 8, 2, -2, 2)
+		for j := -5.; j <= 5; j += 5 {
+			p.path(j, 5, j-2, 9)
+		}
+	case designControl:
+		p.path(-9, 9, -8, 4, 5, -9, 9, -5, -4, 8, -9, 9)
+		p.path(2, -6, 6, -2)
+		p.path(0, 9, 9, 9)
+	}
+}
+func (p *Panel) paint(face *cizici.Live, in Input, v []float32) {
+	p.Lines = p.Lines[:0]
+	age, temp, tool, hidden := face.Status()
+	if hidden {
+		return
+	}
+	for i := 1; i <= rainControl; i++ {
+		if !p.visible(i) {
+			continue
+		}
+		p.cx, p.cy = p.center(i)
+		active := i == tool || i == soundControl && p.Sound || i == rainControl && p.Rain
+		p.opacity = .88
+		if active || p.hover == i || p.capture == i {
+			p.opacity = 1
+		}
+		if i != ageControl && i != tempControl {
+			p.surface(-19, -19, 38, 38, 12, active || p.hover == i)
+			if active {
+				p.box(-18, -18, 36, 36, 11, selected, 1)
+			}
+		}
+		switch i {
+		case ageControl:
+			x := (age - 49) * p.ageWidth / 82
+			half := p.ageWidth / 2
+			p.opacity = 1
+			p.surface(-half-60, -20, p.ageWidth+120, 40, 16, false)
+			p.text(-half-46, 0, 13, "年龄", muted)
+			p.rule(-half, 0, half, 0, 1.65, track)
+			p.rule(-half, 0, x, 0, 1.65, accent)
+			p.knob(x, 0, 6)
+			p.centered(half+30, 0, 13, strconv.Itoa(int(math.Round(age)))+" 岁", paper)
+		case tempControl:
+			for j := 0; j < 32; j++ {
+				a := float64(j) / 32
+				y := (a - .5) * p.tempHeight
+				p.stroke(0, y, 0, y+p.tempHeight/32, 1, 0, 1-.48*a, .58+.76*a*(1-a)+.21*a, .4+.6*a, 1)
+			}
+			y := (15 - temp) * p.tempHeight / 60
+			p.stroke(0, y, 0, y, 9, 0, .05, .05, .06, .6)
+			p.circle(0, y, 0, 6)
+			p.text(14, y, 13, strconv.Itoa(int(math.Round(temp)))+"°C", paper)
+		default:
+			p.icon(i)
+		}
+	}
+	p.toolbar(face)
+	if p.hover >= 1 && p.hover <= rainControl && p.hover != ageControl && p.hover != tempControl && !p.expanded {
+		label := []string{"", "手电筒", "喷水", "吹风", "年龄", "温度", "恢复视角", "声音", "降雨"}[p.hover]
+		x, y := p.center(p.hover)
+		if p.hover <= 3 {
+			x -= 63
+		} else {
+			y += 42
+			x = math.Min(x, p.w-42)
+		}
+		p.box(x-36, y-13, 72, 26, 8, card, .99)
+		p.centered(x, y, 12, label, paper)
+	}
+	if p.Editing {
+		p.drawEditor(face)
+	}
+	if p.capture == 0 && p.hover == 0 && tool != 0 && !p.Record {
+		p.opacity = .75
+		p.cx, p.cy = p.w/2, p.h/2
+		p.circle((float64(v[44])-400)*p.w/(2*float64(v[74])), (float64(v[45])-360)*p.h/(2*float64(v[75])), 11, .6)
+	}
+}

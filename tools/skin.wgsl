@@ -64,13 +64,32 @@ fn epidermis(p:vec3f)->f32{
  let dist=sqrt(d);
  return .013*smoothstep(.0,.21,dist.y-dist.x)-.048*exp(-47.*d.x);
 }
+// All fitted subjects share an immutable atlas. A chart coordinate belongs
+// to the rest vertex, so head rotation, aging and skin grabs cannot slide it.
+@group(0) @binding(52) var portraits:texture_2d_array<f32>;
+fn chartSample(uv:vec2f)->vec4f{
+ let pt=uv*f.chart.w;
+ if(any(pt<vec2f(0.))||any(pt>=f.chart.yz-1.)){return vec4f(0.);}
+ let st=(pt+.5)/vec2f(textureDimensions(portraits));
+ let rgba=textureSampleLevel(portraits,filterAtlas,st,i32(f.chart.x),0.);
+ return vec4f(rgba.rgb/max(.00392,rgba.a),rgba.a);
+}
 struct Vary {
  @builtin(position) pos:vec4f, @location(0) p:vec4f, @location(1) n:vec3f,
- @location(2) color:vec4f,@location(3) mask:vec3f,@location(4) uv:vec2f,@location(5) restP:vec3f
+ @location(2) color:vec4f,@location(3) mask:vec3f,@location(4) uv:vec2f,@location(5) restP:vec3f,@location(6) chartUV:vec2f,@location(7) regions:vec4f,@location(8) detail:vec2f
 }
 @vertex fn skinVertex(@builtin(vertex_index) i:u32)->Vary{
  let v=points[i];
- return Vary(project(v.p.xyz),v.p,v.n.xyz,v.base,v.mask.xyz,vec2f(v.n.w,v.mask.w),rest[i].p[2].xyz);
+ // Interpolate coverage, never categorical IDs across a region seam.
+ let region=u32(max(0.,v.base.w));
+ var coverage=vec4f(vec4u(vec4u(region)==vec4u(12,19,20,21)));
+ let lower=step(256.,rest[i].p[3].w);
+ let profileValue=rest[i].n[1].w;
+ if(rest[i].n[2].w>0. && region!=20u){
+   coverage.x=1.-smoothstep(3.6,8.8,profileValue+lower*.9);
+ }
+ let lash=select(0.,profileValue,region==18u || region==19u);
+ return Vary(project(v.p.xyz),v.p,v.n.xyz,v.base,v.mask.xyz,vec2f(v.n.w,v.mask.w),rest[i].p[2].xyz,vec2f(rest[i].n[3].w,rest[i].mask.w),coverage,vec2f(lash,lower));
 }
 fn bead(uv:vec2f)->vec3f{
  let grid=floor(uv);
@@ -102,16 +121,32 @@ fn rainThreads(p:vec3f, wet:f32)->vec2f{
  return vec2f(trail,tip)*visible;
 }
 
+fn waterSoftbox(reflection:vec3f, direction:vec3f, extent:vec2f)->f32{
+ let lateral=normalize(cross(vec3f(0,1,0),direction));
+ let vertical=cross(direction,lateral);
+ let facing=dot(reflection,direction);
+ let box=abs(vec2f(dot(reflection,lateral),dot(reflection,vertical))) / (max(.025,facing)*extent);
+ return smoothstep(.08,.36,facing)*(1.-smoothstep(.52,1.39,max(box.x,box.y)));
+}
+
 @fragment fn skinPixel(a:Vary)->@location(0) vec4f{
  let p=a.p.xyz;let px=screen(a.pos);let n0=normalize(a.n);
  let X=dpdx(p)*1000.;let Y=dpdy(p)*1000.;
  let geom=normalize(cross(Y,X));let facing=geom*sign(dot(geom,n0));
- let surface=normalize(mix(n0,facing,.42));
+ let cheekLight=vec3f(p.x*8.,p.y*5.,(p.z-.005)*9.);
+ let soft=smoothstep(.05,.092,p.z)*(1.-smoothstep(.064,.09,abs(p.y)))*f.finish.x;
+ let fitted=select(0.,1.,f.chart.y>0.);
+ let surface=normalize(mix(mix(n0,facing,mix(.42,.16,fitted)),cheekLight,soft*.53));
  let data=sampleSkin(a.uv);
  let pitch=max(length(X),length(Y));
  var micro=0.;
  if(pitch<.72){micro=epidermis(a.restP*1000.)*(1.-smoothstep(.22,.72,pitch));}
- let height=data.x+micro;
+ let faceUV=a.restP.xy*1000.;
+ let oilZone=exp(-sq(faceUV*vec2f(.052,.030)))+.66*exp(-sq((faceUV-vec2f(0,57))*vec2f(.022,.044)));
+ // Keep local pores even in broad soft light. Coarser relief belongs to
+ // the shared age rig, not to the individual captured in the chart.
+ let height=mix((data.x+micro)*(1.-.73*f.finish.x),
+                data.x*(.10+.13*f.ages.z+.48*f.ages.w)+micro*(.71+.23*oilZone),fitted);
  let tx=cross(Y,surface);let ty=cross(surface,X);let det=dot(tx,X);
  let slope=(tx*dpdx(height)+ty*dpdy(height))*sign(det)/max(.00001,abs(det));
  let n=normalize(surface-clamp(slope,vec3f(-.52),vec3f(.52))*(1.-.44*f.ages.w));
@@ -145,16 +180,16 @@ fn rainThreads(p:vec3f, wet:f32)->vec2f{
                 +vec3f(.068,.074,.079)*fabricWet*sheen,1.);
  }
  let mask=a.mask;
- let shadow=1.-min(.92,(.33-.2*f.ages.x)*mask.x+(.75-.57*f.ages.w)*mask.y+.11*mask.z*(1.-f.ages.x));
+ let shadow=1.-min(.92,(.33-.2*f.ages.x)*mask.x*f.groom.w+(.75-.57*f.ages.w)*mask.y+.11*mask.z*f.groom.y*(1.-f.ages.x));
  let q=abs(p.x);
  let lid=length((p-eye(p)).xy*vec2f(54,85));
  let socket=exp(-lid*lid)*smoothstep(.04,.07,p.z);
  let neck=smoothstep(.075,.148,-p.y);
- let form=(1.-.61*neck)*(1.-.29*socket)*ambient(a.pos)*visibility(p,surface);
+ let form=(1.-(.61-.38*f.finish.x)*neck)*(1.-(.29-.29*f.finish.x)*socket)*mix(ambient(a.pos)*visibility(p,surface),.94,.74*f.finish.x);
  let fill=max(.0,.27+.73*dot(n,f.fill.xyz));
  let irradiance=lightBox(n,sun,vec2f(.481,.808));
  let transmitted=lightBox(surface,sun,vec2f(.481,.808));
- let diffuse=.061+.143*fill+.30*rim+mix(vec3f(irradiance),vec3f(transmitted),vec3f(.54,.29,.15))*1.06;
+ let diffuse=mix(.061+.143*fill+.30*rim+mix(vec3f(irradiance),vec3f(transmitted),vec3f(.54,.29,.15))*1.06,vec3f(.83+.145*fill+.16*key),.87*f.finish.x);
  let halfV=normalize(sun+back);
  let rainFilm=rain*(.075+.21*smoothstep(-.2,.85,surface.y))
               *mix(.46,1.,noise(tex*vec2f(.25,.055)));
@@ -162,23 +197,88 @@ fn rainThreads(p:vec3f, wet:f32)->vec2f{
  let drop=bead(tex*.14+vec2f(0,f.key.w*(.066+film*.21)));
  let threadN=threadSlope.x*f.right.xyz-threadSlope.y*f.up.xyz;
  let wetN=normalize(n+vec3f(drop.xy,0)*damp*.9-runoffN*.94-threadN*.70);
- let oil=.87+.24*variation-.43*neck;
+ let mouth=mix(1.-smoothstep(.05,.6,abs(a.color.w-12.)),a.regions.x,fitted);
+ let oil=(.87+.24*variation-.43*neck)*(1.-.55*f.finish.x+.5*f.finish.w)
+   *mix(1.,.55+.52*oilZone+.70*mouth,fitted);
  let gleam=oil*(pow(max(0.,dot(wetN,halfV)),31.)*(.065+.27*damp)+.46*rim*pow(max(0.,dot(n,normalize(back+f.rim.xyz))),38.));
- let mouth=1.-smoothstep(.05,.6,abs(a.color.w-12.));
  let dye=exp(-1.*mat2x3f(vec3f(.17,.255,.322),vec3f(.042,.19,.14))*data.yz);
- let grain=clamp(1.+pores*(.072+.105*age)+variation*.165+height*.24,.46,1.25);
+ let grain=clamp(1.+(pores*(.072+.105*age)+variation*.165+height*.24)*(1.-.92*f.finish.x),.46,1.25);
  let blush=exp(-sq(vec2f(q*68.,p.y*65.)))*f.skin.z;
  let blood=vec3f(1.+.1*f.skin.x+.14*blush-.06*f.skin.y,1.-.05*blush,1.+.09*f.skin.y);
- let albedo=a.color.rgb*dye*blood*mix(vec3f(1),vec3f(.93,.75,.84),mouth);
+ var pigmentBase=a.color.rgb;
+ if(fitted>0. && a.restP.z>.046){
+   let inner=dot(a.regions.yzw,vec3f(1));
+   let skin=smoothstep(.046,.071,a.restP.z)*(1.-inner);
+   // Fade to the local dermal tone before the chart reaches the jaw or
+   // hairline. Do not carry source lighting across an uncovered area.
+   let mm=(a.chartUV-vec2f(160.,200.))*vec2f(.5,-.5);
+   let contour=1.-smoothstep(.78,.996,length(mm/vec2f(73.,99.)));
+   let texel=chartSample(a.chartUV);
+   let w=smoothstep(.01,.83,texel.a)*skin*contour*(1.-mouth);
+   let reflectance=texel.rgb*texel.rgb*exp(vec3f(.52,.72,.82)*f.design.w)*.59;
+   let perioral=exp(-sq((mm-vec2f(0,-55))*vec2f(.028,.064)));
+   let baseTone=mix(vec3f(.314,.190,.138),vec3f(.184,.090,.073),perioral)*exp(vec3f(.52,.72,.82)*f.design.w);
+   pigmentBase=mix(pigmentBase,baseTone,skin*(.63+.33*perioral)*(1.-.65*mouth));
+   pigmentBase=mix(pigmentBase,reflectance,.90*w);
+ }
+ let lipColor=mix(vec3f(.93,.75,.84),vec3f(.79,.68,.69),fitted);
+ let albedo=pigmentBase*mix(dye,vec3f(1),f.finish.x*.72)*blood*mix(vec3f(1),mix(lipColor,vec3f(1.12,.31,.49),f.groom.z),mouth);
  var rgb=sqrt(max(vec3f(0),albedo*(diffuse+vec3f(1.7,1.4,1.15)*beam)*form*shadow*grain+gleam*shadow))*vec3f(1.34,1.314,1.38);
+ // Wet inner eyelids are translucent, unlike the interior of the mouth.
+ if(fitted==0. && a.color.w>18.5 && a.color.w<21.5 && p.y>.002){
+   let tear=vec3f(.71,.446,.39)*(.85+.15*key);
+   rgb=mix(rgb,tear,f.finish.x*.78);
+ }
+ if(fitted>0.){
+   // A thin shadow under the lashes and a soft, moist lower lid.
+   let across=(p.x-eye(p).x)*1000.;
+   let aperture=1.-smoothstep(10.,17.,abs(across));
+   rgb=mix(rgb,vec3f(.76,.578,.495)*(.65+.26*key+.23*aperture),a.regions.y*.70);
+   rgb*=1.-.88*a.detail.x;
+   // The upper lip receives less sky light. Break up the lower lip sheen
+   // with grooves fixed in the surface chart, even while the jaw moves.
+   let lowerLip=a.detail.y;
+   let crease=noise(a.chartUV*vec2f(1.41,.19));
+   let lipGlint=.48*exp(-sq((a.chartUV-vec2f(157.,324.))*vec2f(.037,.23)))+pow(max(0.,dot(wetN,halfV)),12.)
+        +.48*pow(max(0.,dot(wetN,normalize(f.fill.xyz+back))),18.);
+   rgb+=mouth*(vec3f(.185,.171,.154)*lipGlint*lowerLip*(.24+crease)
+            +vec3f(.115,.086,.076)*(lowerLip-.85)-lowerLip*vec3f(.056,.061,.035)+vec3f((crease-.5)*.022));
+   rgb*=1.-.55*a.regions.z-.59*a.regions.w;
+   // Subtle capillary colour and cooler beard areas. Rest-space noise is
+   // constant across different viewpoints and follows the moving surface.
+   let capillaries=noise(faceUV*.23)+.48*noise(faceUV*.59)-.74;
+   let beardZone=smoothstep(.036,.077,-p.y)*smoothstep(.055,.091,p.z)*(1.-mouth);
+   let pigmentVariation=vec3f(.024,-.006,-.012)*capillaries-vec3f(.031,.014,.004)*beardZone;
+   rgb*=vec3f(.988,.997,.966)+pigmentVariation;
+ }
+ let arch=abs(p.y-(.034+.002*exp(-sq(vec2f((q-.041)*70.,0.)))));
+ let brow=(1.-smoothstep(.001,.004,arch))*smoothstep(.01,.024,q)*(1.-smoothstep(.04,.056,q))*smoothstep(.052,.084,p.z);
+ rgb*=1.-brow*f.finish.x*.09;
+ // Prevent re-lighting the deep shadows already present in the fitted chart.
+ let bounce=soft*exp(-sq(vec2f((q-.049)*46.,(p.y+.021)*27.)));
+ rgb+=bounce*(1.-smoothstep(.28,.68,rgb.r))*vec3f(.133,.084,.055);
+ rgb*=mix(vec3f(1.),vec3f(1.026,1.,.969),soft);
  rgb+=vec3f(.085,.048,.02)*beam+min(.12,a.p.w*3.)*vec3f(.32,.64,.56);
  rgb+=damp*drop.z*(.52*exp(-sq((drop.xy-vec2f(-.34,.4))*4.))-.1*drop.y-.035);
  let sheen=dot(normalize(sun+back),wetN);
- let threadSpec=.12*pow(max(0.,dot(wetN,normalize(back+f.rim.xyz))),19.)
-                +.42*pow(max(0.,sheen),53.);
- rgb*=1.-.068*threadHeight;
- rgb+=vec3f(.87,.91,.94)*((film+rainFilm*.55)*pow(max(0.,sheen),96.)*.62
-                        +threadHeight*threadSpec);
+ let coat=clamp(film+rainFilm*.54+threadHeight*1.22,0.,1.);
+ if(coat>0.){
+   let reflection=reflect(-back,wetN);
+   let keyReflection=waterSoftbox(reflection,sun,vec2f(.24,.38));
+   let rimReflection=waterSoftbox(reflection,f.rim.xyz,vec2f(.15,.37));
+   let fresnel=.0204+.9796*pow(1.-max(0.,dot(back,wetN)),5.);
+   let reflected=vec3f(1.,.965,.92)*keyReflection
+                +vec3f(.61,.72,.85)*rimReflection*.85;
+   let shine=reflected*min(.55,3.1*fresnel)
+            +vec3f(.88,.92,.96)*pow(max(0.,sheen),86.)*.25;
+   let transmission=rgb*rgb*(1.-coat*(.062+.23*fresnel));
+   rgb=sqrt(max(vec3f(0),transmission+coat*shine));
+ }
+ if(f.finish.y>.002 && f.groom.x<=.01 && p.y>.06){
+   let hair=(1.-f.ages.x)*smoothstep(-.002,.013,p.y-frontHairline(p)+.005*pores)*smoothstep(.013,.051,p.z)
+     *smoothstep(.002,.01,f.finish.y)*(1.-f.ages.w);
+   rgb=mix(rgb,vec3f(.074,.076,.084)+.15*(1.-f.air.w)+.058*variation,hair*.98);
+ }
  return vec4f(rgb*(1.-.16*neck),1.);
 }
 

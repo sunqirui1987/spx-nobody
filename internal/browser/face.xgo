@@ -1,7 +1,7 @@
 package browser
 
 import (
-	"github.com/sunqirui1987/spx-nobody/internal/anatomy"
+	"github.com/sunqirui1987/spx-nobody/characters"
 	"github.com/sunqirui1987/spx-nobody/src/cizici"
 	"math"
 	"syscall/js"
@@ -81,7 +81,7 @@ func (r *renderer) pixelBuffers(w, h int) {
 	r.buffers[24], r.buffers[25] = b, b
 }
 func (r *renderer) anatomySetup(module js.Value, buffer func(int, int, []byte) js.Value, code func(string) object) {
-	data := anatomy.Sections()
+	data := characters.Sections()
 	for i, name := range cizici.Buffers {
 		b := data[name]
 		r.buffers[i] = buffer(len(b), 128, b)
@@ -112,7 +112,7 @@ func (r *renderer) anatomySetup(module js.Value, buffer func(int, int, []byte) j
 	atlas := r.device.Call("createTexture", object{"size": []any{4096, 4096, 2}, "format": "rgba16float", "usage": 20})
 	r.buffers[19] = atlas.Call("createView", object{"dimension": "2d-array"})
 	r.buffers[20] = r.device.Call("createSampler", object{"minFilter": "linear", "magFilter": "linear"})
-	for i, x := range anatomy.Floats(data["counts"]) {
+	for i, x := range characters.Floats(data["counts"]) {
 		r.counts[i] = int(math.Float32bits(x))
 	}
 	for i, name := range []string{"relief", "pigment"} {

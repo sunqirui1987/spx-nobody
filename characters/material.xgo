@@ -1,0 +1,96 @@
+package characters
+
+import (
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"path"
+	"sync"
+)
+
+func checkSubject(id string) error {
+	if id == DefaultID {
+		return nil // The measured head has its own pigment maps.
+	}
+	if id == "" {
+		return fmt.Errorf("missing subject")
+	}
+	if path.Base(id) != id || id == "." || id == ".." {
+		return fmt.Errorf("invalid material name %q", id)
+	}
+	if _, err := assets.ReadDir("rig/subjects/" + id); err != nil {
+		return fmt.Errorf("unknown subject %q", id)
+	}
+	file, err := assets.Open("rig/subjects/" + id + "/skin.png")
+	if err != nil {
+		return fmt.Errorf("missing material %q", id)
+	}
+	defer file.Close()
+	cfg, err := png.DecodeConfig(file)
+	if err != nil || (cfg.Width != 320 || cfg.Height != 400) && (cfg.Width != ChartWidth || cfg.Height != ChartHeight) {
+		return fmt.Errorf("invalid colour chart for %s", id)
+	}
+	return nil
+}
+
+const ChartWidth = 480
+const ChartHeight = 600
+const ChartBytes = ChartWidth * ChartHeight * 4
+
+// Each subject occupies one texture array layer. Older charts use the
+// top left of the layer, preserving their native texel spacing.
+var prepareCharts sync.Once
+var pixels []byte
+var charts map[string][4]float32
+
+func SkinAtlas() []byte {
+	prepareCharts.Do(func() {
+		charts = make(map[string][4]float32)
+		dirs, err := assets.ReadDir("rig/subjects")
+		if err != nil {
+			panic(err)
+		}
+		for _, dir := range dirs {
+			if !dir.IsDir() {
+				continue
+			}
+			id := dir.Name()
+			file, err := assets.Open("rig/subjects/" + id + "/skin.png")
+			if err != nil {
+				panic(err)
+			}
+			src, err := png.Decode(file)
+			file.Close()
+			if err != nil {
+				panic(err)
+			}
+			// Premultiply before filtering so excluded lashes, teeth and hair
+			// cannot bleed into the colour of adjacent skin.
+			w, h := src.Bounds().Dx(), src.Bounds().Dy()
+			if (w != 320 || h != 400) && (w != ChartWidth || h != ChartHeight) {
+				panic("invalid skin chart dimensions: " + id)
+			}
+			img := image.NewRGBA(image.Rect(0, 0, ChartWidth, ChartHeight))
+			draw.Draw(img, img.Bounds(), src, image.Point{}, draw.Src)
+			charts[id] = [4]float32{float32(len(pixels) / ChartBytes), float32(w), float32(h), float32(w) / 320}
+			pixels = append(pixels, img.Pix...)
+		}
+	})
+	return pixels
+}
+func (p Profile) BindSkin(chart, rest []float32) [4]float32 {
+	if p.Subject == DefaultID {
+		return [4]float32{}
+	}
+	SkinAtlas()
+	if len(chart) != 2*165855 || len(rest) < 40*165855 {
+		panic("invalid skin chart binding")
+	}
+	for i := 0; i < len(chart)/2; i++ {
+		// Spare lanes in the final normal and mask of the static rest buffer.
+		// The dynamic Point buffer continues to carry the shared rig UVs.
+		rest[40*i+31], rest[40*i+39] = chart[2*i], chart[2*i+1]
+	}
+	return charts[p.Subject]
+}

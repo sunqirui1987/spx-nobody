@@ -1,0 +1,148 @@
+package stage
+
+import (
+	"github.com/goplus/spx/v4/pkg/spx/pkg/engine"
+	"github.com/sunqirui1987/spx-nobody/characters"
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"math"
+	"testing"
+)
+
+func TestStageProfileRoundTrip(t *testing.T) {
+	face, _ := cizici.Character(characters.DefaultID)
+	start := engine.TimeSinceGameStarted()
+	frames := 0
+	var chartWidth float32
+	invalid := false
+	s := Open(face, func(frame []float32, p *Panel) {
+		frames++
+		chartWidth = frame[101]
+		if len(frame) != cizici.FrameSize || len(p.Lines)*4 > 65536 || len(p.Lines)%12 != 0 {
+			invalid = true
+		}
+		for _, v := range frame {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				invalid = true
+			}
+		}
+	})
+	defer s.Close()
+	step := func(x, y float64, b int) {
+		s.Step(Input{Width: 800, Height: 720, X: x, Y: y, Buttons: b}, 1./60)
+	}
+	click := func(x, y float64) { step(x, y, 1); step(x, y, 0) }
+	if len(s.HUD.choices) > 1 {
+		face.SetAge(41, true)
+		face.Temperature(12)
+		face.ToggleTool(1)
+		original := face.M
+		click(35, 35)
+		click(70, 130)
+		if face.CharacterID != characters.Next(characters.DefaultID) || s.HUD.Replacement == nil {
+			t.Fatal("profile switch failed")
+		}
+		if (chartWidth > 0) != (face.Profile.Subject != characters.DefaultID) {
+			t.Fatal("material did not follow head", chartWidth)
+		}
+		if age, temp, tool, _ := face.Status(); age != 41 || temp != 12 || tool != 1 {
+			t.Fatal("changing heads reset the scene", age, temp, tool)
+		}
+		if face.M == original || len(s.HUD.Replacement) != 40*len(original.Region) {
+			t.Fatal("expected only the new head vertices")
+		}
+		if characters.Next(face.CharacterID) == characters.DefaultID {
+			click(35, 35)
+			click(70, 90)
+			if chartWidth != 0 {
+				t.Fatal("material leaked into Nobody", chartWidth)
+			}
+			if face.M != original {
+				t.Fatal("original mesh was rebuilt")
+			}
+			click(35, 35)
+			click(70, 130)
+		}
+		face.ToggleTool(1)
+	}
+	click(s.HUD.center(designControl))
+	if !s.HUD.Editing {
+		t.Fatal("missing editor")
+	}
+	click(205, 157)
+	if face.Profile.JawMM != 10 {
+		t.Fatal("jaw slider", face.Profile.JawMM)
+	}
+	click(140, 90)
+	click(87, 126)
+	if face.Profile.HairLengthMM != 0 {
+		t.Fatal("hair page")
+	}
+	click(210, 90)
+	click(205, 126)
+	if face.Profile.BrowDensity != 1 {
+		t.Fatal("style page")
+	}
+	click(175, 322)
+	out := s.HUD.Export
+	if len(out) == 0 {
+		t.Fatal("empty export")
+	}
+	click(48, 322)
+	if face.Profile.JawMM != face.Original.JawMM {
+		t.Fatal("reset")
+	}
+	if err := s.LoadProfile([]byte("{")); err == nil {
+		t.Fatal("bad JSON accepted")
+	}
+	if err := s.LoadProfile(out); err != nil {
+		t.Fatal(err)
+	}
+	step(400, 360, 0)
+	if face.Profile.JawMM != 10 || face.CharacterID != "custom" {
+		t.Fatal("import failed")
+	}
+	click(765, 35)
+	if !s.HUD.Rain {
+		t.Fatal("rain button")
+	}
+	step(400, 684, 1)
+	step(760, 320, 1)
+	step(760, 320, 0)
+	age, _, _, _ := face.Status()
+	if age != 90 {
+		t.Fatal("slider lost pointer capture", age)
+	}
+	if invalid || frames == 0 || math.Abs(engine.TimeSinceGameStarted()-start-float64(frames)/60) > 1e-6 {
+		t.Fatal("invalid SPX timeline", frames)
+	}
+}
+
+func TestSelectorKeysAndChinese(t *testing.T) {
+	face, _ := cizici.Character(characters.DefaultID)
+	s := Open(face, func(_ []float32, _ *Panel) {})
+	defer s.Close()
+	if len(s.HUD.choices) < 2 {
+		t.Skip("single profile")
+	}
+	press := func(key string) {
+		s.Step(Input{Width: 800, Height: 720, Keys: map[string]bool{key: true}}, 1./60)
+		s.Step(Input{Width: 800, Height: 720}, 1./60)
+	}
+	press("Enter")
+	press("ArrowDown")
+	press("Escape")
+	if s.HUD.expanded || face.CharacterID != characters.DefaultID {
+		t.Fatal("cancel changed head")
+	}
+	press("Enter")
+	press("ArrowDown")
+	press("Enter")
+	if s.HUD.expanded || face.CharacterID != s.HUD.choices[1].id {
+		t.Fatal("keyboard selection failed")
+	}
+	for _, c := range "刘德华捏脸脸型发型细节重置导出配置年龄岁°" {
+		if letter(c) == letter('?') {
+			t.Errorf("missing interface glyph %q", c)
+		}
+	}
+}

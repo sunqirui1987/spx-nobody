@@ -1,0 +1,140 @@
+package main
+
+import (
+	"encoding/csv"
+	"math"
+	"os"
+	"sort"
+	"strconv"
+)
+
+// Similarity registration removes image scale, offset and camera roll.
+// All distances below are in millimetres in the front view.
+type point struct{ x, y float64 }
+type alignment struct {
+	origin, axis  point
+	width, height float64
+}
+type landmarks map[string]point
+
+func number(s string) float64 {
+	v, err := strconv.ParseFloat(s, 64)
+	check(err)
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		panic("non-finite landmark")
+	}
+	return v
+}
+func load(path string, w, h float64) (landmarks, alignment) {
+	f, err := os.Open(path)
+	check(err)
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	check(err)
+	p := landmarks{}
+	for _, r := range rows {
+		p[r[0]] = point{number(r[1]) * w, number(r[2]) * h}
+	}
+	center := func(side string) point {
+		c := point{}
+		for i := 0; i < 6; i++ {
+			q, ok := p[side+"Eye"+strconv.Itoa(i)]
+			if !ok {
+				panic("missing eye landmarks")
+			}
+			c.x += q.x / 6
+			c.y += q.y / 6
+		}
+		return c
+	}
+	l, r := center("left"), center("right")
+	a := alignment{point{(l.x + r.x) / 2, (l.y + r.y) / 2}, point{(r.x - l.x) / 64, (r.y - l.y) / 64}, w, h}
+	d := a.axis.x*a.axis.x + a.axis.y*a.axis.y
+	if d < .01 {
+		panic("eyes too close to calibrate")
+	}
+	for k, v := range p {
+		x, y := v.x-a.origin.x, v.y-a.origin.y
+		p[k] = point{(x*a.axis.x + y*a.axis.y) / d, 16 + (x*a.axis.y-y*a.axis.x)/d}
+	}
+	return p, a
+}
+func (a alignment) pixel(x, y float64) point {
+	return point{a.origin.x + x*a.axis.x + (y-16)*a.axis.y, a.origin.y + x*a.axis.y - (y-16)*a.axis.x}
+}
+
+// Compactly supported C2 radial basis. Regularization limits the effect
+// of uncertain or coincident landmarks around a closed mouth.
+type knot struct {
+	point
+	dx, dy float64
+}
+type field []knot
+
+func weight(x, y float64) float64 {
+	r := (x*x + y*y) / (46 * 46)
+	if r >= 1 {
+		return 0
+	}
+	t := math.Sqrt(r)
+	a := (1 - t) * (1 - t)
+	return a * a * (1 + 4*t)
+}
+func fit(neutral, photo landmarks) field {
+	keys := make([]string, 0, len(neutral))
+	for k := range neutral {
+		if _, ok := photo[k]; ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	n := len(keys)
+	if n < 60 {
+		panic("not enough matching landmarks")
+	}
+	rows := make([][]float64, n)
+	for i, key := range keys {
+		a, b := neutral[key], photo[key]
+		r := make([]float64, n+2)
+		for j, k := range keys {
+			c := neutral[k]
+			r[j] = weight(a.x-c.x, a.y-c.y)
+		}
+		r[i] += .08
+		r[n], r[n+1] = b.x-a.x, b.y-a.y
+		rows[i] = r
+	}
+	// The regularized positive definite kernel admits elimination without pivoting.
+	for i, r := range rows {
+		d := r[i]
+		if d < 1e-9 {
+			panic("degenerate fit")
+		}
+		for j := i; j < n+2; j++ {
+			r[j] /= d
+		}
+		for k, q := range rows {
+			if k == i {
+				continue
+			}
+			f := q[i]
+			for j := i; j < n+2; j++ {
+				q[j] -= f * r[j]
+			}
+		}
+	}
+	out := make(field, n)
+	for i, key := range keys {
+		out[i] = knot{neutral[key], rows[i][n], rows[i][n+1]}
+	}
+	return out
+}
+func (s field) at(x, y float64) point {
+	p := point{}
+	for _, q := range s {
+		w := weight(x-q.x, y-q.y)
+		p.x += q.dx * w
+		p.y += q.dy * w
+	}
+	return p
+}

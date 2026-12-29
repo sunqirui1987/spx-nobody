@@ -1,0 +1,107 @@
+package stage
+
+import (
+	"github.com/sunqirui1987/spx-nobody/characters"
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"strconv"
+
+	"math"
+)
+
+const (
+	editFirst        = 11
+	resetDesign      = 17
+	saveDesign       = 18
+	editorBackground = 19
+	tabFirst         = 20
+)
+
+type slider struct {
+	label    string
+	value    *float32
+	min, max float64
+}
+
+var pageTitles = [3]string{"脸型", "发型", "细节"}
+
+func settings(d *characters.Profile, page int) [6]slider {
+	switch page {
+	case 1:
+		return [6]slider{
+			{"发长", &d.HairLengthMM, 0, 280}, {"蓬松度", &d.HairLiftMM, 0, 35}, {"分缝", &d.HairPartMM, -25, 25},
+			{"卷度", &d.Wave, 0, 1}, {"刘海", &d.Fringe, 0, 1}, {"发色", &d.HairMelanin, 0, 1},
+		}
+	case 2:
+		return [6]slider{
+			{"眉毛", &d.BrowDensity, 0, 1}, {"胡须", &d.Beard, 0, 1}, {"唇色", &d.LipTint, 0, 1},
+			{"微笑", &d.Smile, 0, 1}, {"柔光", &d.Softness, 0, 1}, {"光泽", &d.Gloss, 0, 1},
+		}
+	}
+	return [6]slider{
+		{"颧骨", &d.CheeksMM, -8, 8}, {"下颌", &d.JawMM, -10, 10}, {"鼻梁", &d.NoseMM, -6, 6},
+		{"肤色", &d.SkinTone, -1, 1}, {"眼角", &d.EyeTiltMM, -2, 2}, {"瞳色", &d.IrisBrown, 0, 1},
+	}
+}
+
+func editHit(x, y float64) int {
+	if y >= 73 && y < 105 && x >= 28 && x < 252 {
+		return tabFirst + int((x-28)*3/224)
+	}
+	if y >= 305 && y < 341 && x >= 28 && x < 252 {
+		if x < 138 {
+			return resetDesign
+		}
+		return saveDesign
+	}
+	row := int(math.Floor((y - 111) / 31))
+	if row >= 0 && row < 6 && x > 76 && x < 216 {
+		return editFirst + row
+	}
+	return editorBackground
+}
+func (p *Panel) editValue(d *characters.Profile, row int, x float64) {
+	field := settings(d, p.page)[row]
+	*field.value = float32(sliderValue(field.min, field.max, field.min+(x-87)*(field.max-field.min)/118, false))
+}
+func (p *Panel) drawEditor(face *cizici.Live) {
+	p.cx, p.cy, p.opacity = 0, 0, 1
+	p.surface(16, 64, 248, 286, 16, false)
+	p.box(28, 75, 224, 30, 9, ink{.091, .10, .115}, 1)
+	for i, title := range pageTitles {
+		x := 28 + float64(i)*224/3
+		c := muted
+		if i == p.page {
+			p.box(x+2, 77, 224./3-4, 26, 7, selected, 1)
+			c = accent
+		} else if p.hover == tabFirst+i {
+			c = paper
+		}
+		p.centered(x+224./6, 90, 13, title, c)
+	}
+	for i, item := range settings(&face.Profile, p.page) {
+		y := 126. + 31*float64(i)
+		v := float64(*item.value)
+		p.text(31, y, 13, item.label, paper)
+		x := 87 + 118*(v-item.min)/(item.max-item.min)
+		p.rule(87, y, 205, y, 1.7, track)
+		p.rule(87, y, x, y, 1.7, accent)
+		r := 4.6
+		if p.capture == editFirst+i || p.hover == editFirst+i {
+			r = 6
+		}
+		p.knob(x, y, r)
+		number := strconv.FormatFloat(v, 'f', 1, 64)
+		if item.max == 1 {
+			number = strconv.Itoa(int(math.Round(v*100))) + "%"
+		}
+		p.text(249-widthOf(number, 11.5), y, 11.5, number, muted)
+	}
+	p.surface(28, 306, 105, 32, 9, p.hover == resetDesign)
+	p.centered(80, 322, 13, "重置", paper)
+	c := accent
+	if p.hover == saveDesign {
+		c = ink{.58, .95, .84}
+	}
+	p.box(141, 306, 111, 32, 9, c, 1)
+	p.centered(196, 322, 13, "导出配置", ink{.06, .16, .14})
+}

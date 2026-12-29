@@ -2,7 +2,7 @@ struct Frame {
  right:vec4f, up:vec4f, back:vec4f, key:vec4f, fill:vec4f, rim:vec4f,
  ages:vec4f, grab:vec4f, pull:vec4f, other:vec4f, tug:vec4f, aim:vec4f,
  skin:vec4f, gaze:vec4f, eyeR:vec4f, eyeL:vec4f, wet:vec4f, air:vec4f,
- size:vec4f, extra:vec4f
+ size:vec4f, extra:vec4f, design:vec4f, groom:vec4f, style:vec4f, finish:vec4f, expression:vec4f, chart:vec4f
 }
 struct Rest { p:array<vec4f,4>, n:array<vec4f,4>, base:vec4f, mask:vec4f }
 struct Point { p:vec4f, n:vec4f, base:vec4f, mask:vec4f }
@@ -23,6 +23,11 @@ fn noise(p:vec2f)->f32 {
 }
 fn blend(a:array<vec4f,4>)->vec3f {
  return (a[0]*f.ages.x+a[1]*f.ages.y+a[2]*f.ages.z+a[3]*f.ages.w).xyz;
+}
+// A widow's peak with recessed temples, in adult rest space.
+fn frontHairline(p:vec3f)->f32{
+ let q=abs(p.x-.002);
+ return select(.085,.0805,f.chart.y>0.)+.0065*smoothstep(.0,.025,q)-.024*smoothstep(.039,.067,q)+.0008*sin(234.*p.x)+.00035*sin(822.*p.x);
 }
 fn eye(p:vec3f)->vec3f {return select(f.eyeL.xyz,f.eyeR.xyz,p.x>0.);}
 // The whole part of eyeL.w enables emission; the fractional part holds dampness.
@@ -97,11 +102,12 @@ fn corner(i:u32)->vec2f {
 struct EyeOut { @location(0) col:vec4f, @builtin(frag_depth) depth:f32 }
 @fragment fn eyePixel(a:Quad)->EyeOut{
  let e=select(f.eyeL.xyz,f.eyeR.xyz,a.id==0u);
- let dir=normalize(f.back.xyz+f.right.xyz*f.gaze.x+f.up.xyz*f.gaze.y);
+ let dir=normalize(f.back.xyz+f.right.xyz*(f.gaze.x-.067*sign(e.x)*f.finish.x)+f.up.xyz*(f.gaze.y+.120*f.finish.x));
  let ray=normalize(-1.5*f.back.xyz+(screen(a.pos).x-400.-f.right.w)*f.right.xyz/(1870.13*f.back.w)+(360.-screen(a.pos).y+f.up.w)*f.up.xyz/(1870.13*f.back.w));
  let o=vec3f(-.004,-.018,.03)+1.5*f.back.xyz-e;
  let h=cross(o,ray);
- let s=.01165*.01165-dot(h,h);
+ let scleralRadius=.01165+.00020*f.finish.x;
+ let s=scleralRadius*scleralRadius-dot(h,h);
  if(s<0.){discard;}
  var x=o+ray*(-dot(o,ray)-sqrt(s));
  var n=normalize(x);
@@ -123,11 +129,23 @@ struct EyeOut { @location(0) col:vec4f, @builtin(frag_depth) depth:f32 }
  let r=length(uv);let angle=atan2(uv.y,uv.x);
  let fibres=.74+.11*sin(147.*angle+sin(r*2.6))+.23*noise(vec2f(72.*angle,r));
  let iris=mix(vec3f(.39,.275,.154),vec3f(.279,.302,.269),smoothstep(2.,4.,r))*fibres*(1.-.57*smoothstep(4.7,5.8,r));
- var col=mix(vec3f(.022,.016,.015),iris,smoothstep(f.gaze.w-.09,f.gaze.w+.1,r));
- let sclera=vec3f(.663,.549,.505)*(.79+.18*max(0.,dot(n,f.key.xyz)));
- col=mix(col,sclera,select(1.,smoothstep(5.52,6.0,r),hasCornea));
+ var col=mix(vec3f(.022,.016,.015),mix(iris,iris*vec3f(.25,.16,.12),f.gaze.z),smoothstep(f.gaze.w-.09,f.gaze.w+.1,r));
+ let softLight=max(0.,dot(n,f.key.xyz));
+ let sclera=mix(vec3f(.663,.549,.505)*(.79+.18*softLight),vec3f(.856,.796,.773)*(.89+.10*softLight),f.finish.x);
+ let limbus=select(smoothstep(5.52,6.0,r),smoothstep(4.95,6.24,r),f.chart.y>0.);
+ col=mix(col,sclera,select(1.,limbus,hasCornea));
  let lid=.91-.58*smoothstep(-.001,.0042,x.y)-.26*smoothstep(.004,.010,abs(dot(x,horizontal)));
- col*=lid;
+ col*=mix(lid,.96,f.finish.x*.82);
+ col+=f.finish.x*(1.-smoothstep(4.4,5.8,r))*vec3f(.011,.010,.012);
+ var glint=exp(-sq((uv-vec2f(-1.45,1.0))*.96));
+ if(f.chart.y>0.){
+   let upper=smoothstep(-.0004,.0048,x.y);
+   let corner=smoothstep(.005,.011,abs(dot(x,horizontal)));
+   col*=1.17-.46*upper-.33*corner;
+   glint=1.-smoothstep(.36,1.06,length(uv-vec2f(-1.36,1.18)));
+   glint+=.55*exp(-sq((uv-vec2f(1.83,-1.01))*2.2));
+ }
+ col+=vec3f(.92,.95,1.)*glint*f.finish.x;
  let reflection=reflect(ray,n);
  let tangent=normalize(cross(vec3f(0,1,0),f.key.xyz));
  let height=cross(f.key.xyz,tangent);
@@ -135,7 +153,7 @@ struct EyeOut { @location(0) col:vec4f, @builtin(frag_depth) depth:f32 }
  let box=abs(vec2f(dot(tangent,lightPlane),dot(height,lightPlane)))*vec2f(2.08,1.24);
  let catchlight=(1.-smoothstep(.85,1.05,max(box.x,box.y)))*smoothstep(.0,.004,x.y+.001);
  let fresnel=.021+.979*pow(1.-max(0.,dot(n,-ray)),5.);
- col+=vec3f(.93,.946,1.)*(catchlight*.43+fresnel*(.22+.19*dot(n,f.up.xyz)))+.08*pow(max(0.,dot(reflection,f.fill.xyz)),12.);
+ col+=vec3f(.93,.946,1.)*(catchlight*(.43-.35*f.finish.x)+fresnel*(.22+.19*dot(n,f.up.xyz)))+.08*pow(max(0.,dot(reflection,f.fill.xyz)),12.);
  let lidColor=vec3f(.66,.428,.35)*(.7+.32*max(0.,dot(n,f.key.xyz)));
  let edge=.0048-f.rim.w*.009;
  col=mix(col,lidColor*(1.-.62*exp(-abs(x.y-edge)*2700.)),smoothstep(edge-.0003,edge+.0001,x.y)*smoothstep(.0,.16,f.rim.w));

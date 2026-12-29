@@ -1,6 +1,7 @@
 package cizici
 
 import (
+	"github.com/sunqirui1987/spx-nobody/characters"
 	"github.com/sunqirui1987/spx-nobody/src/alet/isi"
 	"github.com/sunqirui1987/spx-nobody/src/fizik"
 	"github.com/sunqirui1987/spx-nobody/src/goz"
@@ -15,14 +16,24 @@ type Geometry struct {
 	Rest, Hair []float32
 	Index      []uint32
 }
+
+const FrameSize = 104
+
 type Live struct {
+	chart       [4]float32
+	expression  [4]float32
+	rest        []float32
+	spare       *preparedHead
+	Original    characters.Profile
+	CharacterID string
+
 	*Surface
 	gaze, second, shift, pick2   vec
 	holding, wetLast, secondDown bool
 	wet, blink, react, nextBlink float64
 	waterSpot                    vec
 	splashTime, remaining, burst float64
-	uniform                      [80]float32
+	uniform                      [FrameSize]float32
 }
 
 func NewLive(m *Mesh) (*Live, Geometry) {
@@ -114,6 +125,14 @@ func (s *Surface) pickMesh(x, y float64) (vec, bool) {
 			v[k] = float64(m.Base[j]) + w[0]*float64(m.Delta[j]) + w[1]*float64(m.Delta[count+j]) + w[3]*float64(m.Delta[2*count+j])
 		}
 		p := vec{v[0], v[1], v[2]}
+		if s.referenceGrip {
+			x := math.Abs(p.x)
+			cheek := smooth(.039, .068, x) * (1 - smooth(.008, .052, math.Abs(p.y)))
+			jaw := smooth(.017, .054, x) * (1 - smooth(.014, .053, math.Abs(p.y+.055)))
+			nose := (1 - smooth(.003, .019, x)) * (1 - smooth(.006, .032, math.Abs(p.y+.005))) * smooth(.079, .099, p.z)
+			p.x += math.Copysign(.001, p.x) * (cheek*float64(s.Profile.CheeksMM) + jaw*float64(s.Profile.JawMM))
+			p.z += .001 * nose * float64(s.Profile.NoseMM)
+		}
 		u := p.sub(o)
 		t := u.dot(d)
 		rr := u.dot(u) - t*t
@@ -169,6 +188,12 @@ func (l *Live) Tick(in Input, dt float64) []float32 {
 		a.aim = vec{in.X, in.Y, 0}
 	}
 	l.Step(in, dt)
+	if in.Home || in.Reset {
+		l.Home()
+	}
+	if in.Reset && l.Profile.Age != 0 {
+		l.SetAge(l.Profile.Age, true)
+	}
 	t := a.elapsed
 	v := a.climate.Signal
 	splash := a.tool == water && a.active
@@ -241,6 +266,13 @@ func (l *Live) Tick(in Input, dt float64) []float32 {
 	put(16, vec{l.waterSpot.x, l.waterSpot.y, l.splashTime}, v[isi.Mist])
 	l.uniform[76], l.uniform[77], l.uniform[79] = float32(dt), float32(l.burst), float32(l.remaining)
 	put(17, vec{v[isi.Shiver], v[isi.Breathing], v[isi.Moisture]}, l.react)
+	l.uniform[54], l.uniform[71] = l.Profile.IrisBrown, l.Profile.HairMelanin
+	l.uniform[80], l.uniform[81], l.uniform[82], l.uniform[83] = l.Profile.CheeksMM, l.Profile.JawMM, l.Profile.NoseMM, l.Profile.SkinTone
+	l.uniform[84], l.uniform[85], l.uniform[86], l.uniform[87] = l.Profile.HairLengthMM*.001, l.Profile.Beard, l.Profile.LipTint, l.Profile.BrowDensity
+	l.uniform[88], l.uniform[89], l.uniform[90], l.uniform[91] = l.Profile.HairPartMM*.001, l.Profile.Fringe, l.Profile.Wave, l.Profile.EyeTiltMM*.001
+	l.uniform[92], l.uniform[93], l.uniform[94], l.uniform[95] = l.Profile.Softness, l.Profile.HairLiftMM*.001, l.Profile.Smile, l.Profile.Gloss
+	copy(l.uniform[96:100], l.expression[:])
+	copy(l.uniform[100:], l.chart[:])
 	return l.uniform[:]
 }
 

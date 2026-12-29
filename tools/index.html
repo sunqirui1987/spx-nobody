@@ -41,6 +41,9 @@
   canvas {cursor:grab}
   canvas:active {cursor:grabbing}
   [hidden]:not(canvas) {display:none!important}
+  /* Screen-reader controls and the user gesture required by Web Audio. */
+  #ui {opacity:0;pointer-events:none}
+  #sound {pointer-events:auto}
 </style>
 <main>
   <canvas hidden id="stage" aria-label="交互人像"></canvas>

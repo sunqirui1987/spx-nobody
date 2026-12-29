@@ -166,12 +166,32 @@ fn lipstick(a:Rest)->vec3f{
  let time=f.key.w;let breath=sin(time*(1.66+f.air.y))*.0014;
  var shift=vec4f(0);var color=a.base;
  if(a.base.w>=0.){
+   let side=abs(p.x);
+   let cheek=smoothstep(.039,.068,side)*(1.-smoothstep(.008,.052,abs(p.y)));
+   let jaw=smoothstep(.017,.054,side)*(1.-smoothstep(.014,.053,abs(p.y+.055)));
+   let nose=(1.-smoothstep(.003,.019,side))*(1.-smoothstep(.006,.032,abs(p.y+.005)))*smoothstep(.079,.099,p.z);
+   p.x+=sign(p.x)*.001*dot(vec2f(cheek,jaw),f.design.xy);
+   p.z+=.001*nose*f.design.z;
+   color=vec4f(color.rgb*exp(vec3f(.52,.72,.82)*f.design.w),color.w);
    for(var k=stencil[256u+2u*i];k<stencil[257u+2u*i];k++){
     let v=stencil[k];shift+=state[v&65535u].u*bitcast<f32>(stencil[v>>16u]);
    }
    let e=p-eye(p);
    let lid=(1.-smoothstep(.010,.018,abs(e.x)))*(1.-smoothstep(.004,.013,abs(e.y)))*smoothstep(.004,.009,e.z);
    let shut=f.rim.w*lid;
+   // Soften the sharp canthi without moving the eyeball or shifting the lashes off the lid.
+   p.y+=f.finish.x*lid*(1.-f.rim.w)*(.00036-.00115*clamp(sign(p.x)*e.x/.011,-1.,1.));
+   let smile=f.finish.z;
+   let lowerLid=1.-smoothstep(-.003,.003,e.y);
+   p.y+=lid*(1.-f.rim.w)*(.00052*f.finish.x*(1.-lowerLid)+.001*smile*smile*f.expression.w*(lowerLid-.28));
+   if(f.chart.y>0.){
+     let upper=1.-lowerLid;
+     let arch=1.-smoothstep(.002,.012,abs(e.x));
+     p.y+=.0011*lid*(1.-f.rim.w)*upper*arch;
+   }
+   let cheekLift=exp(-sq(vec2f(side-.042,p.y+.011)*vec2f(39.,41.)))*smoothstep(.050,.076,p.z)*smile;
+   p.y+=cheekLift*.0038;p.z+=cheekLift*.0023;
+   p.y+=f.style.w*lid*clamp((abs(p.x)-.032)/.012,-1.,1.);
    p.y-=shut*(.0018+clamp(e.y*.77,-.005,.005));p.z+=shut*.0017;
    let lower=step(255.,a.p[3].w);
    let follow=a.n[0].w;
@@ -181,11 +201,24 @@ fn lipstick(a:Rest)->vec3f{
      let top=blend(rest[lipEdges[j]].p);let base=blend(rest[lipEdges[j+129u]].p);
      let overlap=max(0.,base.y-top.y);
      p.y+=follow*(.5-lower)*overlap;
+     let grin=follow*(1.-smoothstep(.010,.026,abs(p.x)))*f.finish.z;
+     let opening=select(.48-lower,.39-.59*lower,f.chart.y>0.);
+     p.y+=grin*.00084*f.expression.z*opening;
+     p.y+=follow*smile*.001*exp(-sq(vec2f(p.x*138.,0.)));
      color=vec4f(color.rgb*lipstick(a),color.w);
    }
    let mouth=mix(shift.xyz,anchor,.62*follow);
    p+=mouth*(1.-.1*f.ages.x);
- }else{p.z+=.0015*f.pull.w*sin(p.x*125.+time*22.);}
+   let cornerLift=exp(-sq(vec2f(abs(p.x)-.026,p.y+.054)*64.))*smoothstep(.065,.085,p.z)*f.finish.z;
+   if(f.chart.y>0.){
+     // Compress the lower lip as it is drawn towards the lifted corners.
+     let vermilion=smoothstep(.079,.096,p.z)*(1.-smoothstep(.020,.034,abs(p.x)));
+     p.y+=.0027*smile*vermilion*exp(-sq(vec2f((p.y+.060)*102.,0.)));
+   }
+   p.y+=.001*f.expression.y*cornerLift;p.x+=.001*f.expression.x*sign(p.x)*cornerLift;
+ }else{
+   p.z+=.0015*f.pull.w*sin(p.x*125.+time*22.);
+ }
  let h=smoothstep(-.16,-.06,p.y);
  p.y+=breath*(1.-.84*h);p.z+=breath*(1.-h);
  moved[i]=Point(vec4f(p,shift.w),vec4f(n,a.p[0].w),color,vec4f(a.mask.xyz,a.p[1].w));

@@ -70,20 +70,26 @@ fn spawnRain(seed: vec2f, mm: f32, spread: bool) -> RainDrop {
 
 // Check along the drop's swept path, including at low frame rates or in gusts.
 fn rainContact(old: vec3f, p: vec3f) -> vec4f {
-    var above = old;
-    for (var i = 1.; i <= 4.; i += 1.) {
-        let test = mix(old, p, i * .25);
+    var previous = old;
+    for (var t = .25; t <= 1.; t += .25) {
+        let test = mix(old, p, t);
         let h = rainSurface(rainCell(test.xz));
-        if (test.y <= h && above.y >= h - .007) {
-            let t = clamp((above.y - h) / max(.00001, above.y - test.y), 0., 1.);
-            let xz = mix(above.xz, test.xz, t);
-            let refined = rainSurface(rainCell(xz));
-            if (abs(h - refined) < .012) {
-                return vec4f(xz.x, h, xz.y, t);
+        if (test.y <= h && previous.y >= h - .007) {
+            var first = t - .25;
+            var last = t;
+            for (var step = 0u; step < 3u; step++) {
+                let sampleTime = .5 * (first + last);
+                let sample = mix(old, p, sampleTime);
+                if (sample.y > rainSurface(rainCell(sample.xz))) {
+                    first = sampleTime;
+                } else {
+                    last = sampleTime;
+                }
             }
-            return vec4f(test.x, h, test.z, t);
+            let contact = mix(old, p, last);
+            return vec4f(contact.x, rainSurface(rainCell(contact.xz)), contact.z, last);
         }
-        above = test;
+        previous = test;
     }
     return vec4f(p, -1.);
 }
@@ -103,7 +109,7 @@ fn rainContact(old: vec3f, p: vec3f) -> vec4f {
 
     let old = drop.position.xyz;
     let state = drop.position.w;
-    var age = drop.motion.w + dt;
+    var age = abs(drop.motion.w) + dt;
     var p = old;
     var v = drop.motion.xyz;
     var next = state;
@@ -112,14 +118,18 @@ fn rainContact(old: vec3f, p: vec3f) -> vec4f {
         if (age >= .18 + .06 * mm) { next = 0.; }
     } else if (state == rainImpact) {
         if (age >= .14) {
-            next = rainBead;
+            let fabric = smoothstep(.105, .172, -p.y);
+            let scatter = smoothstep(1.12, 2.62, mm);
+            let capture = .92 - .31 * fabric - .36 * scatter + .12 * rainWetness();
+            let randomCapture = random(vec2f(f32(i), 29.));
+            next = select(0., rainBead, randomCapture < capture);
             age = 0.;
         }
     } else if (state == rainBead) {
         let cell = rainCell(old.xz);
         let height = rainSurface(cell);
         let n = rainNormal(cell, height);
-        let roll = smoothstep(.12, .46, age) * (.032 + .031 * mm);
+        let roll = smoothstep(.12, .46, age) * (.018 + (.027 + .012 * rainWetness()) * mm);
         let downhill = n.xz * max(.20, n.y);
         let xz = old.xz + dt * roll * downhill;
         let newHeight = rainSurface(rainCell(xz));
@@ -143,7 +153,8 @@ fn rainContact(old: vec3f, p: vec3f) -> vec4f {
         p += v * dt;
         let hit = rainContact(old, p);
         if (hit.w >= 0. || p.y <= rainFloor) {
-            age = 0.;
+            // A negative age marks a contact made this step for the film pass.
+            age = -max(.00001, dt * (1. - clamp(hit.w, 0., 1.)));
             if (hit.y > rainFloor && hit.w >= 0.) {
                 p = hit.xyz;
                 v = rainNormal(rainCell(p.xz), p.y);
@@ -166,7 +177,7 @@ fn rainContact(old: vec3f, p: vec3f) -> vec4f {
 @compute @workgroup_size(64) fn rainWetContact(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= arrayLength(&rainDrops)) { return; }
     let drop = rainDrops[id.x];
-    if (drop.position.w != rainImpact || drop.motion.w > .0001) { return; }
+    if (drop.position.w != rainImpact || drop.motion.w >= 0.) { return; }
     let p = drop.position.xyz;
     let coord = vec2i(pixel(p).xy);
     let dim = vec2i(textureDimensions(occlusion));
@@ -187,6 +198,33 @@ struct RainPaint {
     @location(2) @interpolate(flat) opacity: f32,
     @location(3) @interpolate(flat) softness: f32,
     @location(4) @interpolate(flat) radiance: f32,
+    @location(5) @interpolate(flat) lens: vec2f,
+}
+
+fn rainKeyLight(p: vec3f) -> f32 {
+    let q = lightSpace(p);
+    let uv = q.xy * vec2f(.5, -.5) + .5;
+    let dim = vec2f(textureDimensions(shadows));
+    let pixelCoord = vec2i(clamp(uv * dim, vec2f(0), dim - 1.));
+    let surface = textureLoad(shadows, pixelCoord, 0);
+    let shadow = select(0., smoothstep(.008, .085, q.z - surface),
+                        all(uv > vec2f(0)) && all(uv < vec2f(1)));
+    return 1. - .58 * shadow;
+}
+
+fn rainSphere(paint: RainPaint, p: vec3f, radius: f32, stretch: f32) -> RainPaint {
+    var result = paint;
+    let centerClip = project(p);
+    let pixelsPerMetre = 1870.12987 * f.back.w / centerClip.w / f.size.xy;
+    let minimumRadius = .76 / pixelsPerMetre.y;
+    let drawnRadius = max(radius, minimumRadius);
+    let q = paint.uv;
+    let worldOffset = drawnRadius * (q.x * f.right.xyz + q.y * stretch * f.up.xyz);
+    result.pos = project(p + worldOffset);
+    result.pos.z -= .00020;
+    result.opacity *= pow(radius / drawnRadius, 2.);
+    result.lens = min(vec2f(6.5), pixelsPerMetre * radius * vec2f(2.4, 2.4 * stretch));
+    return result;
 }
 
 @vertex fn rainVertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> RainPaint {
@@ -196,10 +234,10 @@ struct RainPaint {
     let drop = rainDrops[id];
     let state = drop.position.w;
     let p = drop.position.xyz;
-    let age = drop.motion.w;
+    let age = abs(drop.motion.w);
     let q = corner(i);
     let mm = rainDiameter(id);
-    var paint = RainPaint(vec4f(2, 2, 2, 1), q, state, 0., 0., 0.);
+    var paint = RainPaint(vec4f(2, 2, 2, 1), q, state, 0., 0., 0., vec2f(0));
 
     if (fragment > 0u) {
         let floorHit = state == rainRipple;
@@ -213,15 +251,17 @@ struct RainPaint {
         let bitangent = cross(n, right);
         let angle = 6.283185 * (f32(fragment) / f32(rainFragments) + seed * .23);
         let spread = right * cos(angle) + bitangent * sin(angle);
-        let v = n * (.18 + .40 * seed) + spread * (.22 + .29 * seed);
-        let s = p + v * age - vec3f(0, 4.905 * age * age, 0);
+        let elapsed = max(0., age - .013 * seed);
+        let impact = clamp(mm * .68, .56, 1.85);
+        let v = impact * (n * (.18 + .42 * seed) + spread * (.18 + .34 * seed));
+        let dragTime = (1. - exp(-elapsed * 5.2)) / 5.2;
+        let s = p + v * dragTime - vec3f(0, 4.905 * elapsed * elapsed, 0);
         if (s.y <= rainFloor) { return paint; }
-        let r = (.00022 + .00022 * mm) * (.85 + .35 * seed);
-        paint.pos = project(s + r * (q.x * f.right.xyz + q.y * f.up.xyz));
+        let r = (.00015 + .00019 * mm) * (.70 + .53 * seed);
         paint.state = rainDetached;
-        paint.opacity = (1. - smoothstep(.045, .145, age)) * .86;
-        paint.radiance = .78 + .24 * seed;
-        return paint;
+        paint.opacity = smoothstep(0., .013, elapsed) * (1. - smoothstep(.072, .145, age)) * .94;
+        paint.radiance = rainKeyLight(s);
+        return rainSphere(paint, s, r, 1.);
     }
 
     if (state == rainFalling) {
@@ -240,49 +280,71 @@ struct RainPaint {
         paint.pos = vec4f(clip.xy + q.x * side * width * clip.w / f.size.zw, clip.zw);
         let toCamera = normalize(1.5 * f.back.xyz + vec3f(-.004, -.018, .03) - p);
         let scattering = pow(max(0., dot(toCamera, -f.rim.xyz)), 3.);
-        let keyCone = exp(-sq((p.xz - vec2f(-.10, -.02)) / vec2f(.36, .48)));
+        let keyCone = exp(-sq((p.xy - vec2f(-.15, .14)) / vec2f(.42, .32)));
         paint.opacity = min(.72, (.21 + .15 * mm + .24 * scattering) * sqrt(focusWidth / width));
-        paint.radiance = .52 + .42 * keyCone + .23 * scattering + .13 * seed;
+        paint.radiance = rainKeyLight(p) * (.55 + .63 * keyCone) + .32 * scattering + .18 * seed;
         paint.softness = blur;
+        paint.lens = side * vec2f(1, -1) * (focusWidth + .42 * blur) / f.size.xy;
     } else if (state == rainRipple) {
-        let radius = .0018 + (.042 + .015 * mm) * age;
+        let radius = .0018 + (.023 + .009 * mm) * sqrt(age);
         paint.pos = project(p + vec3f(q.x * radius, 0, q.y * radius));
-        paint.opacity = (.23 + mm * .11) * (1. - smoothstep(.015, .18 + .06 * mm, age));
-        paint.radiance = .74;
+        paint.opacity = (.17 + mm * .093) * (1. - smoothstep(.018, .18 + .06 * mm, age));
+        paint.radiance = rainKeyLight(p);
         paint.softness = age;
     } else if (state > 0.) {
-        let r = .00034 + .00053 * mm;
-        let stretch = select(1.25, 1.2 + .7 * smoothstep(.1, .60, age), state == rainBead);
-        paint.pos = project(p + r * (q.x * f.right.xyz + q.y * stretch * f.up.xyz));
-        paint.pos.z -= .00020;
-        paint.opacity = select(.91, .70, state == rainImpact);
-        paint.radiance = 1.;
+        let r = .00027 + .00044 * mm;
+        let stretch = select(1.18, 1.16 + .61 * smoothstep(.1, .60, age), state == rainBead);
+        paint.opacity = select(.98, .64, state == rainImpact);
+        paint.radiance = rainKeyLight(p);
+        return rainSphere(paint, p, r, stretch);
     }
     return paint;
+}
+
+fn rainScene(position: vec2f) -> vec3f {
+    let dim = vec2f(textureDimensions(behind));
+    let pixelCoord = vec2i(clamp(position, vec2f(0), dim - 1.));
+    if (f.extra.w > 0. && textureLoad(liquidZ, pixelCoord, 0) < .999) {
+        return waterColor(pixelCoord).rgb;
+    }
+    return textureSampleLevel(behind, filterAtlas, position / dim, 0.).rgb;
 }
 
 @fragment fn rainPixel(a: RainPaint) -> @location(0) vec4f {
     if (a.state == rainFalling) {
         let x = a.uv.x;
-        let beam = exp(-x * x * mix(6.4, 3.6, a.softness)) * (1. - smoothstep(.72, 1., abs(x)));
-        let tip = smoothstep(-1., -.56, a.uv.y);
-        let tail = pow(max(0., .5 - .5 * a.uv.y), .85 + .6 * a.softness);
-        let glint = .80 + .20 * exp(-sq(vec2f(x * 4., (a.uv.y + .61) * 5.)));
-        return vec4f(vec3f(.84, .90, .96) * a.radiance * glint, beam * tip * tail * a.opacity);
+        let beam = exp(-x * x * mix(5.9, 3.1, a.softness)) * (1. - smoothstep(.72, 1., abs(x)));
+        let tip = smoothstep(-1., -.70, a.uv.y);
+        let tail = pow(max(0., .5 - .5 * a.uv.y), .78 + .6 * a.softness);
+        let source = rainScene(a.pos.xy - a.lens * x * (1.6 + .9 * a.softness));
+        let glint = .19 + .51 * exp(-sq(vec2f((x - .20) * 2.8, (a.uv.y + .41) * 2.05)));
+        let rim = .11 * smoothstep(.17, .89, abs(x));
+        let light = vec3f(.94, .96, 1.) * (glint + rim) * a.radiance;
+        let color = sqrt(source * source * (1. - .14 * glint) + light * light);
+        return vec4f(color, beam * tip * tail * a.opacity);
     }
     let rr = dot(a.uv, a.uv);
     if (a.state == rainRipple) {
         let r = sqrt(rr);
-        let outer = exp(-sq(vec2f((r - .83) * 14., 0)));
-        let inner = exp(-sq(vec2f((r - .60) * 18., 0))) * smoothstep(.025, .10, a.softness);
-        let light = .41 + .59 * abs(a.uv.y);
-        return vec4f(vec3f(.56, .62, .67) * a.radiance, (outer + inner * .32) * light * a.opacity);
+        let crest = exp(-sq(vec2f((r - .79) * 15., 0)));
+        let trough = exp(-sq(vec2f((r - .72) * 18., 0)));
+        let inner = exp(-sq(vec2f((r - .55) * 17., 0))) * smoothstep(.036, .11, a.softness);
+        let light = crest * (.17 + .48 * max(0., -a.uv.y)) + inner * .09;
+        let source = rainScene(a.pos.xy + a.uv * vec2f(1, -1) * (crest - trough) * 1.5);
+        let color = sqrt(source * source * (1. - .23 * trough) + vec3f(.86, .91, .97) * light * light * a.radiance);
+        return vec4f(color, max(crest, max(trough, inner)) * a.opacity);
     }
     let n = normalize(f.right.xyz * a.uv.x + f.up.xyz * a.uv.y + f.back.xyz * sqrt(max(0., 1. - rr)));
-    let fresnel = .021 + .979 * pow(1. - max(0., dot(n, f.back.xyz)), 4.);
-    let key = pow(max(0., dot(n, normalize(f.back.xyz + f.key.xyz))), 22.);
-    let rim = pow(max(0., dot(n, normalize(f.back.xyz + f.rim.xyz))), 13.);
-    let coverage = 1. - smoothstep(.62, 1., rr);
-    let light = vec3f(.25, .29, .32) * fresnel + vec3f(.98, .955, .91) * key + vec3f(.58, .72, .84) * rim;
-    return vec4f(light * a.radiance, coverage * a.opacity * (.28 + .64 * max(fresnel, max(key, rim))));
+    let fresnel = .0204 + .9796 * pow(1. - max(0., dot(n, f.back.xyz)), 5.);
+    let key = pow(max(0., dot(n, normalize(f.back.xyz + f.key.xyz))), 31.);
+    let rim = pow(max(0., dot(n, normalize(f.back.xyz + f.rim.xyz))), 19.);
+    let coverage = 1. - smoothstep(.46, 1., rr);
+    let lensNormal = normalize(vec3f(a.uv * vec2f(1, -1), sqrt(max(0., 1. - rr))));
+    let transmitted = refract(vec3f(0, 0, -1), lensNormal, 1. / 1.333);
+    let offset = transmitted.xy * a.lens / max(.35, -transmitted.z);
+    let source = rainScene(a.pos.xy + offset);
+    let reflection = vec3f(.31, .35, .40) * fresnel + vec3f(.98, .955, .91) * key + vec3f(.52, .67, .84) * rim;
+    let caustic = exp(-sq((a.uv - vec2f(.16, -.36)) * vec2f(3.8, 6.0))) * .16 * a.radiance;
+    let color = sqrt(source * source * (1. - fresnel * .81) + reflection * reflection * a.radiance + vec3f(caustic * caustic));
+    return vec4f(color, coverage * a.opacity);
 }

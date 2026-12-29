@@ -2,6 +2,7 @@ package cizici
 
 import "github.com/sunqirui1987/spx-nobody/src/ortak"
 import (
+	"github.com/sunqirui1987/spx-nobody/characters"
 	"image"
 	"image/png"
 	"math"
@@ -24,6 +25,7 @@ func clamp(x, lo, hi float64) float64 { return math.Max(lo, math.Min(x, hi)) }
 func channel(x float64) byte          { return byte(clamp(x, 0, 255)) }
 
 type Surface struct {
+	Profile                  characters.Profile
 	referenceGrip            bool
 	scene                    Scene
 	lens                     camera

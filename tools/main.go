@@ -27,12 +27,17 @@ var rain string
 
 func newPortrait() (*cizici.Live, cizici.Geometry) { return cizici.MeasuredLive() }
 
-var programs = common + skin + tissue + mouth + strands + liquid + rain
+//go:embed panel.wgsl
+var panel string
+
+var programs = common + skin + tissue + mouth + strands + liquid + rain + panel
 
 //go:embed common.wgsl
 var common string
 
+var characterID = "nobody"
+
 func main() {
-	face, geometry := newPortrait()
+	face, geometry := cizici.Character(selectedCharacter())
 	run(face, geometry)
 }

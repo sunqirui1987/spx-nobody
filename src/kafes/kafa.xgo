@@ -8,7 +8,12 @@ type Head struct {
 	Region          []byte
 }
 
-func Build() *Head {
+func Build() *Head { return build(true) }
+
+// Topology builds only triangle indices, UVs and seam links. Scanned
+// actors supply their own rest positions and never need the example cage.
+func Topology() *Head { return build(false) }
+func build(withExample bool) *Head {
 	c := newCage()
 	q, original := c.cut()
 	n := len(c.names)
@@ -17,11 +22,13 @@ func Build() *Head {
 	labels := make([]byte, n)
 	uv := make([]float64, len(original)*2)
 	for i, v := range original {
-		row := yontu.Landmarks[i]
-		for j, x := range row[:12] {
-			pos[12*v+j] = float64(x) / 1e5
+		if withExample {
+			row := yontu.Landmarks[i]
+			for j, x := range row[:12] {
+				pos[12*v+j] = float64(x) / 1e5
+			}
+			labels[v] = byte(row[12])
 		}
-		labels[v] = byte(row[12])
 		for j, x := range uvCage[i] {
 			uv[2*i+j] = float64(x) / 65535
 		}
@@ -29,7 +36,7 @@ func Build() *Head {
 	// Fit measured surface points in welded space, leaving the UV charts independent.
 	target := append([]float64(nil), pos...)
 	g := divide(n, geom, sharp)
-	for iteration := 0; iteration < 7; iteration++ {
+	for iteration := 0; withExample && iteration < 7; iteration++ {
 		fit := g.carry(pos, 12)
 		for j := range pos {
 			pos[j] += target[j] - (1.31*fit[j] - .31*pos[j])
@@ -40,7 +47,9 @@ func Build() *Head {
 			g = divide(n, geom, sharp)
 		}
 		u := divide(len(uv)/2, q, nil)
-		pos = g.carry(pos, 12)
+		if withExample {
+			pos = g.carry(pos, 12)
+		}
 		uv = u.carry(uv, 2)
 		for _, e := range g.edges {
 			labels = append(labels, labels[e.a])
@@ -58,6 +67,9 @@ func Build() *Head {
 	}
 	for i, k := range orig {
 		m.Seam[i] = first[k]
+		if !withExample {
+			continue
+		}
 		m.Region[i] = labels[k]
 		v := pos[12*k:]
 		for j := 0; j < 3; j++ {

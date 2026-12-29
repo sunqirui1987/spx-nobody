@@ -1,0 +1,18 @@
+{
+  "name": "Nobody",
+  "subject": "nobody",
+  "gender": "male",
+  "age": 58,
+  "skinRGB": [1, 1, 1],
+  "skinTone": 0,
+  "irisBrown": 0,
+  "hairMelanin": 0,
+  "hairLengthMM": 0,
+  "beard": 1,
+  "lipTint": 0,
+  "browDensity": 1,
+  "cheeksMM": 0,
+  "jawMM": 0,
+  "noseMM": 0,
+  "shape": []
+}

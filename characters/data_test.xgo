@@ -1,0 +1,91 @@
+package characters
+
+import (
+	"math"
+	"testing"
+)
+
+func TestProfiles(t *testing.T) {
+	entries, err := assets.ReadDir("profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := DefaultID
+	seen := map[string]bool{}
+	for range entries {
+		if seen[id] {
+			t.Fatal("duplicate profile", id)
+		}
+		seen[id] = true
+		p, err := Load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(id, p.JSON()); err != nil {
+			t.Fatal(err)
+		}
+		parts := Sections()
+		xyz := Floats(parts["subject_"+p.Subject])
+		chart := Floats(parts["chart_"+p.Subject])
+		if len(xyz) != 3*165855 || (p.Subject != DefaultID && len(chart) != 2*165855) {
+			t.Fatal("missing subject coordinates", id)
+		}
+		var lo, hi [3]float64
+		for i, v := range xyz {
+			x := float64(v)
+			if math.IsNaN(x) || math.Abs(x) > .5 {
+				t.Fatal("invalid head coordinate in metres", id, i, x)
+			}
+			axis := i % 3
+			lo[axis] = math.Min(lo[axis], x)
+			hi[axis] = math.Max(hi[axis], x)
+		}
+		// Full head and neck coordinates, never just the fitting offsets.
+		for axis := range lo {
+			if hi[axis]-lo[axis] < .1 {
+				t.Fatal("collapsed head", id, axis)
+			}
+		}
+		id = Next(id)
+	}
+	if id != DefaultID {
+		t.Fatal("cycle does not wrap")
+	}
+	for _, s := range []string{`{"name":"bad","age":202}`, `{"name":"bad","subject":"../x"}`, `{"name":"bad","skill":1}`, `{"name":"bad","jawMM":80}`, `{"name":"bad","eyeOffsetMM":[-8,0]}`} {
+		if _, err := Parse("invalid", []byte(s)); err == nil {
+			t.Fatal("accepted invalid profile", s)
+		}
+	}
+}
+
+func TestSkinAtlas(t *testing.T) {
+	a := SkinAtlas()
+	p, err := Load("andy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xy := Floats(Sections()["chart_"+p.Subject])
+	rest := make([]float32, len(xy)*20)
+	meta := p.BindSkin(xy, rest)
+	if meta[1] != 480 || meta[2] != 600 || meta[3] != 1.5 || (int(meta[0])+1)*ChartBytes > len(a) {
+		t.Fatal("invalid skin chart", meta)
+	}
+	for i := 0; i < len(xy)/2; i++ {
+		if rest[i*40+31] != xy[i*2] || rest[i*40+39] != xy[i*2+1] {
+			t.Fatal("chart lost registration", i)
+		}
+	}
+	for i := 0; i < len(a); i += 4 {
+		if a[i] > a[i+3] || a[i+1] > a[i+3] || a[i+2] > a[i+3] {
+			t.Fatal("unassociated alpha", i)
+		}
+	}
+}
+func TestSculptMidline(t *testing.T) {
+	p := Profile{Shape: []Landmark{{RadiusMM: 30, OffsetMM: [3]float32{-3, 1, 0}}}}
+	v := []float32{0, 0, 0, .00001, 0, 0, -.00001, 0, 0}
+	p.Deform(v)
+	if v[0] != 0 || v[1] <= 0 || v[3] <= 0 || v[3] != -v[6] {
+		t.Fatal("discontinuous mirrored brush", v)
+	}
+}

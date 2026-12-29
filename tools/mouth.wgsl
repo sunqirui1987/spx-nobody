@@ -14,6 +14,10 @@ struct Cavity { @builtin(position) pos:vec4f, @location(0) n:vec3f,@location(1) 
   let delta=p-c.xyz;let h=dot(delta,root.xyz);
   let wear=1.-smoothstep(0.,max(.1,v.span.y),h);
   let tilt=dental(59u+tooth/4u)[tooth%4u]*v.e.x;
+  // Round the incisal corners and let neighbouring crowns meet at
+  // slightly different heights instead of exposing a straight cut edge.
+  let edge=smoothstep(.42,.90,abs(v.e.x))*wear;
+  p.y+=f.finish.z*(1.-j)*(.60*edge+.26*sin(v.e.z*4.6));
   p+=((c.w-1.)*(delta-h*root.xyz))+root.xyz*(root.w+tilt)*wear;
   if(c.w<.05){p=c.xyz+root.xyz*9.;}
  }else if(k==1u){
@@ -23,6 +27,11 @@ struct Cavity { @builtin(position) pos:vec4f, @location(0) n:vec3f,@location(1) 
   p.y+=tip*(1.25*sin(f.key.w*2.8)+f.tug.w*3.);
   p.x+=tip*sin(f.key.w*1.2)*1.4;
  }
+ // Follow the raised lip with the upper arcade, keeping the gums
+ // and the crowns registered as one surface throughout the smile.
+ let front=(1.-j)*smoothstep(55.,86.,p.z)*f.finish.z;
+ p+=vec3f(0.,-4.1,6.6)*front;
+ if(f.chart.y>0.){p.y+=3.7*front;}
  p.y+=2.5+mix(age.x,age.y,j);
  p*=.001;
  p+=vec3f(-.0003,.005,-.005)*f.ages.x+vec3f(0,-.001,.0025)*f.ages.w;
@@ -42,7 +51,22 @@ struct Cavity { @builtin(position) pos:vec4f, @location(0) n:vec3f,@location(1) 
  }else if(a.kind==3u){
    color=vec3f(.61,.236,.241)*(.8+.26*noise(p.xz*3.5));
  }else if(a.kind>3u){color*=.44;}
- let light=.24+.52*max(0.,dot(n,f.key.xyz))+.28*lamp(screen(a.pos));
+ var light=.24+.52*max(0.,dot(n,f.key.xyz))+.28*lamp(screen(a.pos));
+ if(tooth){
+   let edge=1.-smoothstep(.45,1.05,abs(a.detail.x));
+   let corners=1.-smoothstep(10.,24.,abs(p.x));
+   let enamel=vec3f(1.,.966,.918)*(.96+.04*noise(p.xy*1.2));
+   color=mix(color,enamel,.72*f.finish.z);
+   light+=.51*f.finish.z*corners*(.81+.19*edge);
+   light*=1.-f.finish.z*(.32*(1.-corners)+.17*smoothstep(-55.,-50.,p.y));
+ }
+ if(f.chart.y>0.){
+   // Shadow from the upper lip and adjacent crowns.
+   let exposed=1.-smoothstep(9.,24.,abs(p.x));
+   let tip=1.-smoothstep(0.,3.3,abs(a.detail.y));
+   if(tooth){light+=tip*.10*exposed;}
+   light*=select(.62,(.65+.35*exposed)*(.69+.36*smoothstep(0.,.31,1.-abs(a.detail.x))),tooth);
+ }
  let shine=pow(max(0.,dot(n,normalize(f.key.xyz+f.back.xyz))),64.)*.34;
  return vec4f((light*color+shine)*(.13+.87*depth),1.);
 }

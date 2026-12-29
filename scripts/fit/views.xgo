@@ -1,0 +1,88 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// Additional shots need not have the same focal length, crop or resolution.
+// Work in the eye-centred coordinate system of registration.xgo.
+func observe(file, tmp, view string) landmarks {
+	if file == "" {
+		return nil
+	}
+	src, err := os.Open(file)
+	check(err)
+	defer src.Close()
+	cfg, _, err := image.DecodeConfig(src)
+	check(err)
+	cmd := exec.Command(".builds/face-points", file)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	check(err)
+	path := filepath.Join(tmp, view+".csv")
+	check(os.WriteFile(path, data, 0644))
+	points, _ := load(path, float64(cfg.Width), float64(cfg.Height))
+	if len(points) < 60 {
+		panic("incomplete landmarks: " + view)
+	}
+	return points
+}
+func bounded(x, low, high float64) float64 { return math.Min(high, math.Max(low, x)) }
+
+func eyeGap(p landmarks) float64 {
+	gap := 0.
+	for _, s := range []string{"leftEye", "rightEye"} {
+		gap += p[s+"1"].y + p[s+"2"].y - p[s+"4"].y - p[s+"5"].y
+	}
+	return gap / 4
+}
+func corners(p landmarks) (width, lift, gap float64) {
+	l, r := p["outerLips13"], p["outerLips7"]
+	return (r.x - l.x) * .5, (l.y+r.y)*.5 - p["innerLips1"].y, p["innerLips1"].y - p["innerLips4"].y
+}
+
+// Fit the rest face separately from the colour projection. A grin in the
+// front view should not permanently pull the lip corners up when at rest.
+func calibrate(front, side, smile landmarks, dst string) landmarks {
+	rest := make(landmarks)
+	for k, a := range front {
+		if b, ok := side[k]; ok {
+			// Pitch and foreshortening are unknown. Trust the frontal silhouette,
+			// and use the second pose for heights and local widths within features.
+			switch {
+			case strings.HasPrefix(k, "innerLips"), strings.HasPrefix(k, "outerLips"), strings.HasPrefix(k, "medianLine"):
+				a.y += .86 * (b.y - a.y)
+				if strings.Contains(k, "Lips") {
+					a.x += .70 * (b.x - side["innerLips1"].x + front["innerLips1"].x - a.x)
+				}
+			case strings.HasPrefix(k, "nose"):
+				a.y += .52 * (b.y - a.y)
+				a.x += .32 * (b.x - side["noseCrest3"].x + front["noseCrest3"].x - a.x)
+			case strings.Contains(k, "Eyebrow"):
+				a.y += .45 * (b.y - a.y)
+			case strings.HasPrefix(k, "faceContour"):
+				a.y += .35 * (b.y - a.y)
+			}
+		}
+		rest[k] = a
+	}
+	// Half-width gain, corner elevation, inner lip aperture and lid narrowing.
+	wide, lift, gap, squint := 1., 2.5, 3.1, 0.
+	if smile != nil {
+		w0, l0, g0 := corners(rest)
+		w1, l1, g1 := corners(smile)
+		wide = bounded(w1-w0, 0, 8)
+		lift = bounded(l1-l0, 0, 8)
+		gap = bounded(g1-g0, 1, 12)
+		squint = bounded(eyeGap(rest)-eyeGap(smile), 0, 4)
+	}
+	data := fmt.Sprintf("corner_out_mm:f32,corner_up_mm:f32,lip_gap_mm:f32,lid_close_mm:f32\n%.3f,%.3f,%.3f,%.3f\n", wide, lift, gap, squint)
+	check(os.WriteFile(dst, []byte(data), 0644))
+	return rest
+}

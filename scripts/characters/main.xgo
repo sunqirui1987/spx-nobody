@@ -1,0 +1,265 @@
+// Compile typed CSV columns to GPU-ready sections. All paths are relative
+// to the repository root. The output is disposable and never versioned.
+package main
+
+import (
+	"encoding/binary"
+	"encoding/csv"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+var order = binary.LittleEndian
+var dir = "characters/compiled"
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func write(name string, data []byte) {
+	path := filepath.Join(dir, name+".raw")
+	check(os.WriteFile(path+".tmp", data, 0644))
+	check(os.Rename(path+".tmp", path))
+}
+
+// All half values in the supplied tables are exact binary16 samples.
+func half(v float32) uint16 {
+	bits := math.Float32bits(v)
+	s := uint16(bits>>16) & 32768
+	x := math.Abs(float64(v))
+	if x > 65504 {
+		panic("f16 overflow")
+	}
+	if x < 1./16384 {
+		return s | uint16(math.RoundToEven(x*16777216))
+	}
+	return s | uint16(((bits&0x7fffffff)-0x38000000+4095+((bits>>13)&1))>>13)
+}
+func table(name string, columns int, emit func(int, []uint32)) int {
+	path := "characters/rig/" + name + ".csv"
+	file, err := os.Open(path)
+	check(err)
+	defer file.Close()
+	rd := csv.NewReader(file)
+	rd.ReuseRecord = true
+	header, err := rd.Read()
+	check(err)
+	if len(header) != columns {
+		panic("wrong column count: " + name)
+	}
+	types := make([]string, columns)
+	values := make([]uint32, columns)
+	for i, h := range header {
+		_, types[i], _ = strings.Cut(h, ":")
+	}
+	for row := 0; ; row++ {
+		rec, err := rd.Read()
+		if err == io.EOF {
+			return row
+		}
+		check(err)
+		for i, s := range rec {
+			var err error
+			switch types[i] {
+			case "f32", "f16":
+				var x float64
+				x, err = strconv.ParseFloat(s, 32)
+				if math.IsNaN(x) || math.IsInf(x, 0) {
+					panic("non-finite value: " + path)
+				}
+				values[i] = math.Float32bits(float32(x))
+				if types[i] == "f16" {
+					values[i] = uint32(half(float32(x)))
+				}
+			case "i16":
+				var n int64
+				n, err = strconv.ParseInt(s, 10, 16)
+				values[i] = uint32(uint16(n))
+			case "u8", "u16", "u32":
+				width, _ := strconv.Atoi(types[i][1:])
+				var n uint64
+				n, err = strconv.ParseUint(s, 10, width)
+				values[i] = uint32(n)
+			default:
+				panic("unknown column type in " + path)
+			}
+			if err != nil {
+				panic(fmt.Sprintf("%s row %d field %d: %v", name, row+2, i+1, err))
+			}
+		}
+		emit(row, values)
+	}
+}
+func words(name string, cols, rows int) []byte {
+	b := make([]byte, 0, rows*cols*4)
+	n := table(name, cols, func(_ int, v []uint32) {
+		for _, x := range v {
+			b = order.AppendUint32(b, x)
+		}
+	})
+	if n != rows {
+		panic(fmt.Sprintf("%s: expected %d rows, got %d", name, rows, n))
+	}
+	return b
+}
+func hair() {
+	b := make([]byte, 0, 48*378939)
+	for _, key := range []string{"adult", "additional"} {
+		table("hair/"+key, 20, func(_ int, v []uint32) {
+			if v[0] >= 165855 || v[1] >= 165855 || v[2] >= 165855 || v[4] < 2 || v[4] > 64 {
+				panic("invalid hair root")
+			}
+			for _, x := range v[:3] {
+				b = order.AppendUint32(b, x)
+			}
+			b = append(b, byte(v[3]), byte(v[4]))
+			for _, x := range v[5:18] {
+				b = order.AppendUint16(b, uint16(x))
+			}
+			for _, x := range v[18:] {
+				b = order.AppendUint32(b, x)
+			}
+		})
+	}
+	write("strands", b)
+}
+func tissue() {
+	nodes := words("tissue/nodes", 16, 15535)
+	write("nodes", nodes)
+	write("cells", words("tissue/tetrahedra", 32, 51855))
+	write("seams", words("tissue/seams", 8, 2620))
+	var entries []byte
+	table("tissue/adjacency", 3, func(_ int, v []uint32) { entries = order.AppendUint32(entries, v[0]<<2|v[1]|v[2]<<31) })
+	write("incidence", entries)
+	links := make([]byte, 1191136)
+	cursors := make([]int, 15535)
+	off := func(i, k int) int { return 16 * int(math.Float32frombits(order.Uint32(nodes[i*64+k*4:]))) }
+	for i := range cursors {
+		cursors[i] = off(i, 13)
+	}
+	for kind, s := range []string{"springs", "muscles"} {
+		table("tissue/"+s, 4+2*kind, func(_ int, v []uint32) {
+			i := int(v[0])
+			j := cursors[i]
+			values := v[1:]
+			if kind == 1 {
+				values = []uint32{v[2], v[3], v[4], v[5], math.Float32bits(float32(v[1]))}
+			}
+			for k, x := range values {
+				order.PutUint32(links[j+4*k:], x)
+			}
+			cursors[i] += 16 * (kind + 1)
+		})
+		for i, c := range cursors {
+			if c != off(i, 14+kind) {
+				panic("node range mismatch: " + s)
+			}
+		}
+	}
+	write("links", links)
+	// Only 131 distinct subdivision weights. Indexing a dictionary saves one
+	// 32-bit word per influence without rounding any coefficient.
+	out := make([]byte, 4*(256+2*165855))
+	dict := map[uint32]uint32{}
+	next := 0
+	advance := func(v int) {
+		for next <= v {
+			order.PutUint32(out[4*(256+2*next):], uint32(len(out)/4))
+			order.PutUint32(out[4*(257+2*next):], uint32(len(out)/4))
+			next++
+		}
+	}
+	table("tissue/skinWeights", 3, func(_ int, v []uint32) {
+		i := int(v[0])
+		if i < next-1 || i >= 165855 || v[1] >= 15535 {
+			panic("invalid skin binding")
+		}
+		advance(i)
+		j, found := dict[v[2]]
+		if !found {
+			j = uint32(len(dict))
+			if j >= 256 {
+				panic("weight dictionary overflow")
+			}
+			dict[v[2]] = j
+			order.PutUint32(out[4*j:], v[2])
+		}
+		out = order.AppendUint32(out, j<<16|v[1])
+		order.PutUint32(out[4*(257+2*i):], uint32(len(out)/4))
+	})
+	advance(165854)
+	write("weights", out)
+}
+func main() {
+	check(os.MkdirAll(dir, 0755))
+	subjects, err := filepath.Glob("characters/rig/subjects/*/head.csv")
+	check(err)
+	for _, file := range subjects {
+		id := filepath.Base(filepath.Dir(file))
+		var xyz, chart []byte
+		n := table("subjects/"+id+"/head", 5, func(_ int, v []uint32) {
+			for _, x := range v[:3] {
+				xyz = order.AppendUint32(xyz, x)
+			}
+			for _, x := range v[3:] {
+				chart = order.AppendUint32(chart, x)
+			}
+		})
+		if n != 165855 {
+			panic("wrong subject vertex count: " + id)
+		}
+		write("subject_"+id, xyz)
+		write("chart_"+id, chart)
+		write("expression_"+id, words("subjects/"+id+"/expression", 4, 1))
+	}
+	var region []byte
+	table("head/region", 1, func(_ int, v []uint32) { region = append(region, byte(v[0])) })
+	if len(region) != 165855 {
+		panic("wrong region count")
+	}
+	write("region", region)
+	for _, key := range []string{"leftBrow", "rightBrow", "scalp", "moustache", "chinBeard", "cheekBeard", "jaw"} {
+		write(key, words("head/"+key, 1, 165855))
+	}
+	// Only relative age changes are shared. Each actor owns the absolute
+	// rest surface used by the renderer and pointer hit tests.
+	young := words("head/age24", 3, 165855)
+	write("subject_nobody", young)
+	var counts, features, fields []byte
+	for _, age := range []string{"8", "24", "58", "90"} {
+		if age != "24" {
+			offset := words("head/age"+age, 3, 165855)
+			for j := 0; j < len(offset); j += 4 {
+				d := math.Float32frombits(order.Uint32(offset[j:])) - math.Float32frombits(order.Uint32(young[j:]))
+				order.PutUint32(offset[j:], math.Float32bits(d))
+			}
+			write("growth"+age, offset)
+		}
+		for _, kind := range []string{"relief", "marks"} {
+			n := table("skin/"+age+"/"+kind, 8, func(_ int, v []uint32) {
+				for _, x := range v {
+					features = order.AppendUint32(features, x)
+				}
+			})
+			counts = order.AppendUint32(counts, uint32(n))
+		}
+		fields = append(fields, words("skin/"+age+"/field", 1, 36864)...)
+	}
+	write("counts", counts)
+	write("atoms", features)
+	write("pigment", fields)
+	write("mouth", words("mouth/vertices", 16, 53744))
+	write("mouthIndex", words("mouth/triangles", 3, 100748))
+	write("teeth", words("mouth/dentition", 4, 264))
+	write("lip", words("mouth/lips", 4, 165855))
+	write("contacts", words("mouth/edges", 1, 258))
+	write("lipDye", words("mouth/pigment", 4, 2200))
+	hair()
+	tissue()
+}

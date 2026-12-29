@@ -4,7 +4,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/sunqirui1987/spx-nobody/internal/anatomy"
+	"github.com/sunqirui1987/spx-nobody/characters"
 	"github.com/sunqirui1987/spx-nobody/src/su"
 	"unsafe"
 
@@ -12,17 +12,18 @@ import (
 	"github.com/sunqirui1987/spx-nobody/src/cizici"
 )
 
-type metalStage struct {
+type nativeStage struct {
 	pipeline *wgpu.RenderPipeline
 	group    *wgpu.BindGroup
 }
 
-func (s metalStage) bind(pass *wgpu.RenderPassEncoder) {
+func (s nativeStage) bind(pass *wgpu.RenderPassEncoder) {
 	pass.SetPipeline(s.pipeline)
 	pass.SetBindGroup(0, s.group, nil)
 }
 
-type metalRenderer struct {
+type nativeRenderer struct {
+	overlay []float32
 	device  *wgpu.Device
 	adapter *wgpu.Adapter
 	surface *wgpu.Surface
@@ -40,14 +41,14 @@ type metalRenderer struct {
 	slices                                         [2]*wgpu.TextureView
 	cached                                         [2]int
 	counts                                         [8]uint32
-	render                                         map[string]metalStage
-	kernels                                        map[string]metalKernel
-	solve                                          [2][7]metalKernel
+	render                                         map[string]nativeStage
+	kernels                                        map[string]nativeKernel
+	solve                                          [2][7]nativeKernel
 	offscreen                                      *wgpu.Texture
 }
 
-func setupMetal(layer unsafe.Pointer, geometry cizici.Geometry) (*metalRenderer, error) {
-	r := &metalRenderer{}
+func setupNative(layer unsafe.Pointer, geometry cizici.Geometry) (*nativeRenderer, error) {
+	r := &nativeRenderer{}
 	if err := r.init(layer, geometry); err != nil {
 		r.close()
 		return nil, err
@@ -55,7 +56,7 @@ func setupMetal(layer unsafe.Pointer, geometry cizici.Geometry) (*metalRenderer,
 	return r, nil
 }
 
-func (r *metalRenderer) init(layer unsafe.Pointer, geometry cizici.Geometry) (err error) {
+func (r *nativeRenderer) init(layer unsafe.Pointer, geometry cizici.Geometry) (err error) {
 	instance := wgpu.CreateInstance(nil)
 	r.cleanup = append(r.cleanup, instance.Release)
 	if layer == nil {
@@ -77,7 +78,7 @@ func (r *metalRenderer) init(layer unsafe.Pointer, geometry cizici.Geometry) (er
 		r.cleanup = append(r.cleanup, r.adapter.Release)
 		caps := r.surface.GetCapabilities(r.adapter)
 		if len(caps.Formats) == 0 || len(caps.AlphaModes) == 0 {
-			return fmt.Errorf("Metal surface has no supported color format")
+			return fmt.Errorf("GPU surface has no supported color format")
 		}
 		r.config = wgpu.SurfaceConfiguration{
 			Format: caps.Formats[0], AlphaMode: caps.AlphaModes[0],
@@ -113,8 +114,8 @@ func releaseAll(list []func()) {
 		list[i]()
 	}
 }
-func (r *metalRenderer) close() { releaseAll(r.screen); releaseAll(r.cleanup) }
-func (r *metalRenderer) buffer(size uint64, usage wgpu.BufferUsage, data []byte) (*wgpu.Buffer, error) {
+func (r *nativeRenderer) close() { releaseAll(r.screen); releaseAll(r.cleanup) }
+func (r *nativeRenderer) buffer(size uint64, usage wgpu.BufferUsage, data []byte) (*wgpu.Buffer, error) {
 	buffer, err := r.device.CreateBuffer(&wgpu.BufferDescriptor{Size: size, Usage: usage, MappedAtCreation: len(data) != 0})
 	if err != nil {
 		return nil, err
@@ -129,13 +130,13 @@ func (r *metalRenderer) buffer(size uint64, usage wgpu.BufferUsage, data []byte)
 	return buffer, nil
 }
 
-func (r *metalRenderer) bindGroup(layout *wgpu.BindGroupLayout, bindings ...uint32) (*wgpu.BindGroup, error) {
+func (r *nativeRenderer) bindGroup(layout *wgpu.BindGroupLayout, bindings ...uint32) (*wgpu.BindGroup, error) {
 	defer layout.Release()
 	entries := make([]wgpu.BindGroupEntry, 0, len(bindings))
 	for _, binding := range bindings {
 		entry := wgpu.BindGroupEntry{Binding: binding}
 		switch binding {
-		case 5, 6, 19, 29, 33, 34, 35, 60:
+		case 5, 6, 19, 29, 33, 34, 35, 52, 60:
 			entry.TextureView = r.views[binding]
 		case 20:
 			entry.Sampler = r.sampler
@@ -148,7 +149,7 @@ func (r *metalRenderer) bindGroup(layout *wgpu.BindGroupLayout, bindings ...uint
 	return r.device.CreateBindGroup(&wgpu.BindGroupDescriptor{Layout: layout, Entries: entries})
 }
 
-func (r *metalRenderer) renderPipeline(shader *wgpu.ShaderModule, vertex, fragment string, topology wgpu.PrimitiveTopology, transparent bool, format wgpu.TextureFormat, depth, add bool) (*wgpu.RenderPipeline, error) {
+func (r *nativeRenderer) renderPipeline(shader *wgpu.ShaderModule, vertex, fragment string, topology wgpu.PrimitiveTopology, transparent bool, format wgpu.TextureFormat, depth, add bool) (*wgpu.RenderPipeline, error) {
 	descriptor := wgpu.RenderPipelineDescriptor{
 		Vertex:      wgpu.VertexState{Module: shader, EntryPoint: vertex},
 		Primitive:   wgpu.PrimitiveState{Topology: topology, FrontFace: wgpu.FrontFaceCCW, CullMode: wgpu.CullModeNone},
@@ -161,6 +162,9 @@ func (r *metalRenderer) renderPipeline(shader *wgpu.ShaderModule, vertex, fragme
 	}
 	if !depth {
 		descriptor.DepthStencil = nil
+	} else if fragment == "refractWater" {
+		descriptor.DepthStencil.DepthCompare = wgpu.CompareFunctionAlways
+		descriptor.DepthStencil.DepthWriteEnabled = false
 	}
 	if fragment != "" {
 		target := wgpu.ColorTargetState{Format: format, WriteMask: wgpu.ColorWriteMaskAll}
@@ -186,17 +190,17 @@ func (r *metalRenderer) renderPipeline(shader *wgpu.ShaderModule, vertex, fragme
 	return pipeline, nil
 }
 
-type metalKernel struct {
+type nativeKernel struct {
 	pipeline *wgpu.ComputePipeline
 	group    *wgpu.BindGroup
 }
 
-func (k metalKernel) dispatch(p *wgpu.ComputePassEncoder, n uint32) {
+func (k nativeKernel) dispatch(p *wgpu.ComputePassEncoder, n uint32) {
 	p.SetPipeline(k.pipeline)
 	p.SetBindGroup(0, k.group, nil)
 	p.DispatchWorkgroups((n+63)/64, 1, 1)
 }
-func (r *metalRenderer) target(w, h, layers uint32, format wgpu.TextureFormat, list *[]func()) (*wgpu.Texture, *wgpu.TextureView, error) {
+func (r *nativeRenderer) target(w, h, layers uint32, format wgpu.TextureFormat, list *[]func()) (*wgpu.Texture, *wgpu.TextureView, error) {
 	t, err := r.device.CreateTexture(&wgpu.TextureDescriptor{Size: wgpu.Extent3D{Width: w, Height: h, DepthOrArrayLayers: layers}, Format: format, Dimension: wgpu.TextureDimension2D, MipLevelCount: 1, SampleCount: 1, Usage: wgpu.TextureUsageRenderAttachment | wgpu.TextureUsageTextureBinding | wgpu.TextureUsageCopySrc})
 	if err != nil {
 		return nil, nil, err
@@ -209,10 +213,30 @@ func (r *metalRenderer) target(w, h, layers uint32, format wgpu.TextureFormat, l
 	*list = append(*list, v.Release)
 	return t, v, nil
 }
-func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) error {
+func (r *nativeRenderer) uploadCharts() error {
+	data := characters.SkinAtlas()
+	size := wgpu.Extent3D{Width: characters.ChartWidth, Height: characters.ChartHeight, DepthOrArrayLayers: uint32(len(data) / characters.ChartBytes)}
+	tex, err := r.device.CreateTexture(&wgpu.TextureDescriptor{Size: size, Format: wgpu.TextureFormatRGBA8Unorm, Dimension: wgpu.TextureDimension2D, MipLevelCount: 1, SampleCount: 1, Usage: wgpu.TextureUsageCopyDst | wgpu.TextureUsageTextureBinding})
+	if err != nil {
+		return err
+	}
+	r.cleanup = append(r.cleanup, tex.Release)
+	layout := wgpu.TextureDataLayout{BytesPerRow: 4 * size.Width, RowsPerImage: size.Height}
+	if err = r.queue.WriteTexture(&wgpu.ImageCopyTexture{Texture: tex, Aspect: wgpu.TextureAspectAll}, data, &layout, &size); err != nil {
+		return err
+	}
+	view, err := tex.CreateView(&wgpu.TextureViewDescriptor{Format: wgpu.TextureFormatRGBA8Unorm, Dimension: wgpu.TextureViewDimension2DArray, Aspect: wgpu.TextureAspectAll, MipLevelCount: 1, ArrayLayerCount: size.DepthOrArrayLayers})
+	if err != nil {
+		return err
+	}
+	r.views[52] = view
+	r.cleanup = append(r.cleanup, view.Release)
+	return nil
+}
+func (r *nativeRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) error {
 	const storage = wgpu.BufferUsageStorage
 	const dst = wgpu.BufferUsageCopyDst
-	data := anatomy.Sections()
+	data := characters.Sections()
 	r.vertexCount = uint32(len(g.Rest) / 40)
 	r.indexCount = uint32(len(g.Index))
 	r.mouthCount = uint32(len(data["mouthIndex"]) / 4)
@@ -232,8 +256,13 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 	r.indices = alloc(0, wgpu.BufferUsageIndex, wgpu.ToBytes(g.Index))
 	r.mouth = alloc(0, wgpu.BufferUsageIndex, data["mouthIndex"])
 	b := &r.buffers
-	b[0] = alloc(320, wgpu.BufferUsageUniform|dst, nil)
-	b[1] = alloc(0, storage, wgpu.ToBytes(g.Rest))
+	b[0] = alloc(4*cizici.FrameSize, wgpu.BufferUsageUniform|dst, nil)
+	b[50] = alloc(65536, storage|dst, nil)
+	b[51] = alloc(0, storage, data["glyphs"])
+	if err := r.uploadCharts(); err != nil {
+		return err
+	}
+	b[1] = alloc(0, storage|dst, wgpu.ToBytes(g.Rest))
 	b[2] = alloc(64*int(r.vertexCount), storage, nil)
 	b[3] = b[2]
 	for id, name := range cizici.Buffers {
@@ -279,7 +308,7 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 		return err
 	}
 	r.cleanup = append(r.cleanup, r.sampler.Release)
-	r.kernels = make(map[string]metalKernel)
+	r.kernels = make(map[string]nativeKernel)
 	for name, ids := range map[string][]uint32{
 		"predictTissue": {0, 10, 12, 14, 16}, "finishTissue": {10, 14}, "relax": nil, "deform": {0, 1, 2, 14, 15, 42, 43}, "comb": nil, "stepRain": {0, 60, 61}, "rainWetContact": nil,
 		"pour": {0, 7, 28}, "hashWater": {0, 7, 26, 27}, "gatherWater": {7, 26, 27}, "pressure": {7, 27}, "correctWater": {7, 27}, "updateWater": {7}, "contactWater": nil, "runoff": {0, 31, 32},
@@ -289,7 +318,7 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		r.cleanup = append(r.cleanup, pipe.Release)
-		k := metalKernel{pipeline: pipe}
+		k := nativeKernel{pipeline: pipe}
 		if len(ids) > 0 {
 			k.group, err = r.bindGroup(pipe.GetBindGroupLayout(0), ids...)
 			if err != nil {
@@ -316,10 +345,10 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 				return err
 			}
 			r.cleanup = append(r.cleanup, group.Release)
-			r.solve[variant][i] = metalKernel{solver, group}
+			r.solve[variant][i] = nativeKernel{solver, group}
 		}
 	}
-	r.render = make(map[string]metalStage)
+	r.render = make(map[string]nativeStage)
 	rgba, none, color := wgpu.TextureFormatRGBA16Float, wgpu.TextureFormatUndefined, r.config.Format
 	for _, d := range []struct {
 		name, vs, fs           string
@@ -330,18 +359,20 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 		{"contact", "contactVertex", "contactPixel", wgpu.TextureFormatRG16Float, true, true, false, false, []uint32{0, 3}},
 		{"sun", "sunDepth", "", none, true, true, false, false, []uint32{0, 3}},
 		{"rainDepth", "rainDepth", "", none, true, true, false, false, []uint32{3}},
+		{"panel", "panelVertex", "panelPixel", color, false, false, true, false, []uint32{50, 51}},
 		{"sky", "background", "backdrop", color, false, true, false, false, []uint32{0}},
 		{"mesh", "skinVertex", "skinPixel", color, true, true, false, false, nil},
 		{"mouth", "oralVertex", "oralPixel", color, true, true, false, false, []uint32{0, 22, 23}},
 		{"eye", "eyes", "eyePixel", color, false, true, false, false, []uint32{0}},
 		{"hair", "background", "compositeHair", color, false, true, true, false, nil},
 		{"snow", "particle", "fleck", color, false, true, true, false, []uint32{0}},
-		{"rain", "rainVertex", "rainPixel", color, false, true, true, false, []uint32{0, 62}},
+		{"rain", "rainVertex", "rainPixel", color, false, true, true, false, nil},
 		{"relief", "splat", "relief", rgba, false, false, false, true, []uint32{18}},
 		{"pigment", "splat", "pigment", rgba, false, false, false, true, []uint32{18}},
 		{"waterZ", "waterVertex", "waterDepth", none, false, true, false, false, nil},
 		{"column", "waterVertex", "waterColumn", wgpu.TextureFormatR16Float, false, false, false, true, nil},
 		{"refraction", "background", "refractWater", color, false, false, false, false, nil},
+		{"refractionWithRain", "background", "refractWater", color, false, true, false, false, nil},
 	} {
 		top := wgpu.PrimitiveTopologyTriangleStrip
 		if d.tri {
@@ -352,7 +383,7 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 			return fmt.Errorf("%s: %w", d.name, err)
 		}
 		r.cleanup = append(r.cleanup, pipe.Release)
-		s := metalStage{pipeline: pipe}
+		s := nativeStage{pipeline: pipe}
 		if d.ids != nil {
 			s.group, err = r.bindGroup(pipe.GetBindGroupLayout(0), d.ids...)
 			if err != nil {
@@ -364,7 +395,7 @@ func (r *metalRenderer) upload(g cizici.Geometry, shader *wgpu.ShaderModule) err
 	}
 	return nil
 }
-func (r *metalRenderer) resize(w, h uint32) error {
+func (r *nativeRenderer) resize(w, h uint32) error {
 	releaseAll(r.screen)
 	r.screen = nil
 	r.config.Width, r.config.Height = w, h
@@ -391,7 +422,10 @@ func (r *metalRenderer) resize(w, h uint32) error {
 	}
 	r.screen = append(r.screen, b.Release)
 	r.buffers[24], r.buffers[25] = b, b
-	for name, bindings := range map[string][]uint32{"mesh": {0, 1, 3, 5, 6, 19, 20, 21, 31}, "hair": {0, 25}, "waterZ": {0, 5, 8}, "column": {0, 5, 8}, "refraction": {0, 33, 34, 35}} {
+	for name, bindings := range map[string][]uint32{
+		"mesh": {0, 1, 3, 5, 6, 19, 20, 21, 31, 52}, "hair": {0, 25}, "waterZ": {0, 5, 8}, "column": {0, 5, 8},
+		"refraction": {0, 33, 34, 35}, "refractionWithRain": {0, 33, 34, 35}, "rain": {0, 6, 20, 33, 34, 35, 62},
+	} {
 		s := r.render[name]
 		s.group, err = r.bindGroup(s.pipeline.GetBindGroupLayout(0), bindings...)
 		if err != nil {
@@ -411,7 +445,7 @@ func (r *metalRenderer) resize(w, h uint32) error {
 	}
 	return nil
 }
-func beginMetalPass(e *wgpu.CommandEncoder, color, depth *wgpu.TextureView) *wgpu.RenderPassEncoder {
+func beginNativePass(e *wgpu.CommandEncoder, color, depth *wgpu.TextureView) *wgpu.RenderPassEncoder {
 	d := &wgpu.RenderPassDescriptor{}
 	if color != nil {
 		d.ColorAttachments = []wgpu.RenderPassColorAttachment{{View: color, LoadOp: wgpu.LoadOpClear, StoreOp: wgpu.StoreOpStore}}
@@ -421,9 +455,9 @@ func beginMetalPass(e *wgpu.CommandEncoder, color, depth *wgpu.TextureView) *wgp
 	}
 	return e.BeginRenderPass(d)
 }
-func endMetalPass(p *wgpu.RenderPassEncoder) error     { defer p.Release(); return p.End() }
-func endMetalCompute(p *wgpu.ComputePassEncoder) error { defer p.Release(); return p.End() }
-func (r *metalRenderer) mesh(p *wgpu.RenderPassEncoder, name string) {
+func endNativePass(p *wgpu.RenderPassEncoder) error     { defer p.Release(); return p.End() }
+func endNativeCompute(p *wgpu.ComputePassEncoder) error { defer p.Release(); return p.End() }
+func (r *nativeRenderer) mesh(p *wgpu.RenderPassEncoder, name string) {
 	r.render[name].bind(p)
 	b, n := r.indices, r.indexCount
 	if name == "mouth" {
@@ -432,21 +466,21 @@ func (r *metalRenderer) mesh(p *wgpu.RenderPassEncoder, name string) {
 	p.SetIndexBuffer(b, wgpu.IndexFormatUint32, 0, uint64(n)*4)
 	p.DrawIndexed(n, 1, 0, 0, 0)
 }
-func (r *metalRenderer) quad(p *wgpu.RenderPassEncoder, name string, n uint32) {
+func (r *nativeRenderer) quad(p *wgpu.RenderPassEncoder, name string, n uint32) {
 	r.render[name].bind(p)
 	p.Draw(4, n, 0, 0)
 }
-func (r *metalRenderer) atlasPass(e *wgpu.CommandEncoder, v []float32) error {
+func (r *nativeRenderer) atlasPass(e *wgpu.CommandEncoder, v []float32) error {
 	var first uint32
 	for i, w := range v[24:28] {
 		layer := i % 2
 		if w > 0 && r.cached[layer] != i+1 {
-			p := beginMetalPass(e, r.slices[layer], nil)
+			p := beginNativePass(e, r.slices[layer], nil)
 			r.render["relief"].bind(p)
 			p.Draw(4, r.counts[2*i], 0, first)
 			r.render["pigment"].bind(p)
 			p.Draw(4, r.counts[2*i+1], 0, first+r.counts[2*i])
-			if err := endMetalPass(p); err != nil {
+			if err := endNativePass(p); err != nil {
 				return err
 			}
 			r.cached[layer] = i + 1
@@ -455,11 +489,11 @@ func (r *metalRenderer) atlasPass(e *wgpu.CommandEncoder, v []float32) error {
 	}
 	return nil
 }
-func (r *metalRenderer) waterPass(e *wgpu.CommandEncoder, v []float32) error {
+func (r *nativeRenderer) waterPass(e *wgpu.CommandEncoder, v []float32) error {
 	if v[78] > 0 {
 		p := e.BeginComputePass(nil)
 		r.kernels["pour"].dispatch(p, su.Count)
-		if err := endMetalCompute(p); err != nil {
+		if err := endNativeCompute(p); err != nil {
 			return err
 		}
 	}
@@ -477,25 +511,25 @@ func (r *metalRenderer) waterPass(e *wgpu.CommandEncoder, v []float32) error {
 			r.kernels["updateWater"].dispatch(p, su.Count)
 		}
 		r.kernels["contactWater"].dispatch(p, su.Count)
-		if err := endMetalCompute(p); err != nil {
+		if err := endNativeCompute(p); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *metalRenderer) filmPass(e *wgpu.CommandEncoder) error {
+func (r *nativeRenderer) filmPass(e *wgpu.CommandEncoder) error {
 	if err := e.ClearBuffer(r.buffers[32], 0, 512*512*4); err != nil {
 		return err
 	}
 	p := e.BeginComputePass(nil)
 	r.kernels["runoff"].dispatch(p, 512*512)
-	if err := endMetalCompute(p); err != nil {
+	if err := endNativeCompute(p); err != nil {
 		return err
 	}
 	return e.CopyBufferToBuffer(r.buffers[32], 0, r.buffers[30], 0, 512*512*4)
 }
-func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
+func (r *nativeRenderer) draw(v []float32, w, h uint32, raining bool) error {
 	if w != r.config.Width || h != r.config.Height {
 		if err := r.resize(w, h); err != nil {
 			return err
@@ -552,23 +586,23 @@ func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
 		r.kernels["finishTissue"].dispatch(p, 15535)
 	}
 	r.kernels["deform"].dispatch(p, r.vertexCount)
-	if err = endMetalCompute(p); err != nil {
+	if err = endNativeCompute(p); err != nil {
 		return err
 	}
-	pass := beginMetalPass(e, r.views[29], r.views[5])
+	pass := beginNativePass(e, r.views[29], r.views[5])
 	r.mesh(pass, "contact")
-	if err = endMetalPass(pass); err != nil {
+	if err = endNativePass(pass); err != nil {
 		return err
 	}
-	pass = beginMetalPass(e, nil, r.views[6])
+	pass = beginNativePass(e, nil, r.views[6])
 	r.mesh(pass, "sun")
-	if err = endMetalPass(pass); err != nil {
+	if err = endNativePass(pass); err != nil {
 		return err
 	}
 	if rain {
-		pass = beginMetalPass(e, nil, r.views[60])
+		pass = beginNativePass(e, nil, r.views[60])
 		r.mesh(pass, "rainDepth")
-		if err = endMetalPass(pass); err != nil {
+		if err = endNativePass(pass); err != nil {
 			return err
 		}
 	}
@@ -581,7 +615,7 @@ func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
 		r.kernels["rainWetContact"].dispatch(p, cizici.RainCount)
 	}
 	r.kernels["comb"].dispatch(p, r.hairCount)
-	if err = endMetalCompute(p); err != nil {
+	if err = endNativeCompute(p); err != nil {
 		return err
 	}
 	wet := v[79] > 0
@@ -590,6 +624,8 @@ func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
 		if err = r.waterPass(e, v); err != nil {
 			return err
 		}
+	}
+	if wet || rain {
 		scene = r.views[34]
 	}
 	if wet || rain || v[63] < 0 {
@@ -597,7 +633,7 @@ func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
 			return err
 		}
 	}
-	pass = beginMetalPass(e, scene, r.views[39])
+	pass = beginNativePass(e, scene, r.views[39])
 	r.quad(pass, "sky", 1)
 	r.mesh(pass, "mesh")
 	r.mesh(pass, "mouth")
@@ -606,26 +642,46 @@ func (r *metalRenderer) draw(v []float32, w, h uint32, raining bool) error {
 	if v[47]+v[67] > 0 {
 		r.quad(pass, "snow", 128+uint32(v[47]*980))
 	}
-	if rain {
-		r.quad(pass, "rain", cizici.RainDrawCount)
-	}
-	if err = endMetalPass(pass); err != nil {
+	if err = endNativePass(pass); err != nil {
 		return err
 	}
 	if wet {
-		pass = beginMetalPass(e, nil, r.views[33])
+		pass = beginNativePass(e, nil, r.views[33])
 		r.quad(pass, "waterZ", su.Count)
-		if err = endMetalPass(pass); err != nil {
+		if err = endNativePass(pass); err != nil {
 			return err
 		}
-		pass = beginMetalPass(e, r.views[35], nil)
+		pass = beginNativePass(e, r.views[35], nil)
 		r.quad(pass, "column", su.Count)
-		if err = endMetalPass(pass); err != nil {
+		if err = endNativePass(pass); err != nil {
 			return err
 		}
-		pass = beginMetalPass(e, view, nil)
-		r.quad(pass, "refraction", 1)
-		if err = endMetalPass(pass); err != nil {
+	}
+	if wet || rain {
+		if rain {
+			pass = e.BeginRenderPass(&wgpu.RenderPassDescriptor{
+				ColorAttachments: []wgpu.RenderPassColorAttachment{{View: view, LoadOp: wgpu.LoadOpClear, StoreOp: wgpu.StoreOpStore}},
+				DepthStencilAttachment: &wgpu.RenderPassDepthStencilAttachment{
+					View: r.views[39], DepthLoadOp: wgpu.LoadOpLoad, DepthStoreOp: wgpu.StoreOpDiscard,
+				},
+			})
+			r.quad(pass, "refractionWithRain", 1)
+			r.quad(pass, "rain", cizici.RainDrawCount)
+		} else {
+			pass = beginNativePass(e, view, nil)
+			r.quad(pass, "refraction", 1)
+		}
+		if err = endNativePass(pass); err != nil {
+			return err
+		}
+	}
+	if len(r.overlay) > 0 {
+		if err := r.queue.WriteBuffer(r.buffers[50], 0, wgpu.ToBytes(r.overlay)); err != nil {
+			return err
+		}
+		pass := e.BeginRenderPass(&wgpu.RenderPassDescriptor{ColorAttachments: []wgpu.RenderPassColorAttachment{{View: view, LoadOp: wgpu.LoadOpLoad, StoreOp: wgpu.StoreOpStore}}})
+		r.quad(pass, "panel", uint32(len(r.overlay)/12))
+		if err = endNativePass(pass); err != nil {
 			return err
 		}
 	}

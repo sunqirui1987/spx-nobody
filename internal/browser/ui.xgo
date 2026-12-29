@@ -2,6 +2,7 @@ package browser
 
 import (
 	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	app "github.com/sunqirui1987/spx-nobody/src/stage"
 	"github.com/sunqirui1987/spx-nobody/src/yas"
 	"math"
 	"strconv"
@@ -9,10 +10,11 @@ import (
 )
 
 type controls struct {
+	panel                              *app.Panel
 	age, temp, tools, bar, sound, ring js.Value
 	buttons                            [3]js.Value
 	enabled, light, record, hidden     bool
-	raining                           bool
+	raining                            bool
 	lastAge, lastTemp                  float64
 	tool                               int
 	audio                              sound
@@ -39,7 +41,8 @@ func panel(face *cizici.Live) *controls {
 	rain := element("rain")
 	rain.Set("hidden", !u.enabled)
 	listen(rain, "click", func(js.Value) {
-		u.raining = !u.raining
+		u.panel.Rain = !u.panel.Rain
+		u.raining = u.panel.Rain
 		rain.Call("setAttribute", "aria-pressed", strconv.FormatBool(u.raining))
 	})
 	language(option("lang"))
@@ -49,6 +52,7 @@ func panel(face *cizici.Live) *controls {
 	listen(element("home"), "click", func(js.Value) { face.Home(); element("home").Call("blur") })
 	listen(u.sound, "click", func(js.Value) {
 		u.audio.toggle()
+		u.panel.Sound = u.audio.enabled
 		u.sound.Call("setAttribute", "aria-pressed", strconv.FormatBool(u.audio.enabled))
 		u.sound.Call("blur")
 	})
@@ -141,7 +145,7 @@ func (s *sound) update(v []float32) {
 	mode := 0
 	if v[35] > 0 {
 		mode = 1
-	} else if v[71] > .13 {
+	} else if v[43] > .13 {
 		mode = 2
 	} else if v[31] > 0 {
 		mode = 3

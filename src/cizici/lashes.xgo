@@ -1,0 +1,52 @@
+package cizici
+
+import "encoding/binary"
+
+// Project the lash roots onto the fitted eyelids once per prepared head.
+// The resulting shadow follows the skin through blinks and grabs.
+func (m *Mesh) bindLashes(rest []float32, strands []byte) {
+	var roots [2][]vec
+	at := func(i uint32) vec {
+		p := m.Base[3*i:]
+		return vec{float64(p[0]), float64(p[1]), float64(p[2])}
+	}
+	for len(strands) >= 48 {
+		s := strands[:48]
+		strands = strands[48:]
+		kind := s[12] & 127
+		if kind != 3 && kind != 4 {
+			continue
+		}
+		a := at(binary.LittleEndian.Uint32(s))
+		b := at(binary.LittleEndian.Uint32(s[4:]))
+		c := at(binary.LittleEndian.Uint32(s[8:]))
+		u := float64(binary.LittleEndian.Uint16(s[16:])) / 65535
+		v := float64(binary.LittleEndian.Uint16(s[18:])) / 65535
+		root := a.mul(1 - u - v).plus(b.mul(u)).plus(c.mul(v))
+		roots[kind-3] = append(roots[kind-3], root)
+	}
+	for i, region := range m.Region {
+		if region != 18 && region != 19 {
+			continue
+		}
+		p := at(uint32(i))
+		shade := 0.
+		for k, row := range roots {
+			radius := .00285
+			strength := .76
+			if k == 1 {
+				radius = .00185
+				strength = .24
+			}
+			nearest := radius * radius
+			for _, q := range row {
+				d := p.sub(q)
+				nearest = min(nearest, d.dot(d))
+			}
+			w := 1 - nearest/(radius*radius)
+			shade = max(shade, strength*w*w)
+		}
+		// Normal 1.w is a distance on the lips and unused on the eyelids.
+		rest[i*40+23] = float32(shade)
+	}
+}

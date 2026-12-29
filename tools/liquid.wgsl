@@ -163,8 +163,9 @@ fn waterHeight(p:vec2i,z:f32)->f32{
  }}
  return s/max(1.,w);
 }
-@fragment fn refractWater(a:Quad)->@location(0) vec4f{
- let p=vec2i(a.pos.xy);let z=textureLoad(liquidZ,p,0);
+fn waterColor(p:vec2i)->vec4f{
+ if(f.extra.w<=0.){return textureLoad(behind,p,0);}
+ let z=textureLoad(liquidZ,p,0);
  if(z>=.999){return textureLoad(behind,p,0);}
  let x=vec2i(2,0);let y=vec2i(0,2);
  let grad=vec2f(waterHeight(p+x,z)-waterHeight(p-x,z),waterHeight(p+y,z)-waterHeight(p-y,z));
@@ -176,4 +177,7 @@ fn waterHeight(p:vec2i,z:f32)->f32{
  let reflection=reflect(vec3f(0,0,-1),n);
  let shine=pow(max(0.,dot(reflection,normalize(vec3f(-.65,-.76,.43)))),18.);
  return vec4f(mix(transmission,vec3f(.52,.57,.62),fresnel)+shine*.87,1.);
+}
+@fragment fn refractWater(a:Quad)->@location(0) vec4f{
+ return waterColor(vec2i(a.pos.xy));
 }

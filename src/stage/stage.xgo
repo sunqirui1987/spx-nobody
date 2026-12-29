@@ -1,0 +1,112 @@
+// Package stage owns the SPX update and render callbacks on every platform.
+package stage
+
+import (
+	"github.com/goplus/spx/v4"
+	"github.com/goplus/spx/v4/pkg/spx/pkg/engine"
+	"github.com/sunqirui1987/spx-nobody/characters"
+	"github.com/sunqirui1987/spx-nobody/src/cizici"
+	"github.com/sunqirui1987/spx-nobody/src/sayfa"
+	"math"
+)
+
+var Keys = [...]string{"KeyR", "Home", "Digit0", "Space", "KeyH", "Digit1", "Digit2", "Digit3", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Equal", "Minus", "ShiftLeft", "ShiftRight", "Escape", "Enter"}
+
+type Input struct {
+	Width, Height, X, Y, Wheel float64
+	Buttons                    int
+	Keys                       map[string]bool
+	SecondX, SecondY           float64
+	Second, Cancel             bool
+}
+
+// The portrait is an SPX sprite with its own GPU surface. It uses the
+// published engine registry and frame dispatcher without a Godot scene.
+type Scene struct {
+	engine.Sprite
+	pending *characters.Profile
+	Face    *cizici.Live
+	HUD     Panel
+	Light   bool
+	input   Input
+	frame   []float32
+	render  func([]float32, *Panel)
+}
+
+func Open(face *cizici.Live, render func([]float32, *Panel)) *Scene {
+	s := &Scene{Face: face, render: render}
+	next := characters.Next(face.CharacterID)
+	s.HUD.bind(face)
+	face.PrepareHead(next)
+	id := int64(1)
+	for engine.GetSprite(id) != nil {
+		id++
+	}
+	engine.InitSpriteInstance(id, s, func(key int64, sprite engine.ISpriter) {
+		engine.Sprites()[key] = sprite
+	})
+	return s
+}
+func (s *Scene) Close() {
+	if engine.GetSprite(s.GetId()) == s {
+		engine.DeleteSprite(s.GetId())
+	}
+	s.render = nil
+}
+
+func sliderValue(lo, hi, x float64, whole bool) float64 {
+	scale := 100.
+	if whole {
+		scale = 1
+	}
+	return lo + float64(spx.Iround((math.Max(lo, math.Min(hi, x))-lo)*scale))/scale
+}
+
+// LoadProfile validates the whole file before changing the running scene.
+func (s *Scene) LoadProfile(data []byte) error {
+	profile, err := characters.Parse("import", data)
+	if err == nil {
+		s.pending = &profile
+	}
+	return err
+}
+func (s *Scene) Step(p Input, dt float64) {
+	if s.render == nil || p.Width < 1 || p.Height < 1 {
+		return
+	}
+	s.input = p
+	dt = math.Max(0, math.Min(.1, dt))
+	engine.AdvanceTimeSinceGameStart(dt)
+	engine.InternalUpdateFrame(dt, nil)
+	s.render(s.frame, &s.HUD)
+}
+func (s *Scene) OnUpdate(dt float64) {
+	if s.pending != nil {
+		s.HUD.Replacement = s.Face.ImportHead(*s.pending)
+		s.HUD.Editing = true
+		s.HUD.expanded = false
+		s.pending = nil
+	}
+	p := s.input
+	s.HUD.handle(s.Face, &p)
+	// A click in a menu is not a gaze target or a grab on the face.
+	if (s.HUD.hover != 0 && p.Buttons == 0) || s.HUD.capture != 0 || s.HUD.expanded {
+		p.X, p.Y = 400, 360
+	}
+	in := sayfa.ReadInput(p.X, p.Y, p.Buttons, p.Keys, &p.Wheel, dt)
+	if s.HUD.Disabled || (s.Light && in.Tool == 2) {
+		in.Tool = 0
+	}
+	if p.Cancel {
+		in.Rotate = false
+		in.Left = false
+	}
+	s.Face.Second(p.SecondX, p.SecondY, p.Second, dt)
+	s.frame = s.Face.Tick(in, dt)
+	hx, hy := sayfa.ViewHalfSize(p.Width, p.Height)
+	s.frame[74], s.frame[75] = float32(hx), float32(hy)
+	if s.Light {
+		s.frame[51] = 0
+	}
+	s.HUD.paint(s.Face, p, s.frame)
+}
