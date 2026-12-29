@@ -20,7 +20,8 @@ wasm: generate
 	GOOS=js GOARCH=wasm xgo go ./internal/browser
 	mkdir -p "$(WEB_DIR)"
 	GOOS=js GOARCH=wasm go build -o "$(WEB_DIR)/portrait.wasm" ./tools
-	cp tools/index.html "$$(go env GOROOT)/lib/wasm/wasm_exec.js" NOTICE "$(WEB_DIR)/"
+	sed "s/__PORTRAIT_WASM_BYTES__/$$(wc -c < "$(WEB_DIR)/portrait.wasm" | tr -d '[:space:]')/" tools/index.html > "$(WEB_DIR)/index.html"
+	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" NOTICE "$(WEB_DIR)/"
 
 build: wasm
 
