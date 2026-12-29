@@ -208,7 +208,8 @@ struct RainPaint {
             return paint;
         }
         let n = drop.motion.xyz;
-        let right = normalize(cross(n, vec3f(0, .01, 1.)));
+        let axis = select(vec3f(0, 0, 1), vec3f(1, 0, 0), abs(n.z) > .9);
+        let right = normalize(cross(n, axis));
         let bitangent = cross(n, right);
         let angle = 6.283185 * (f32(fragment) / f32(rainFragments) + seed * .23);
         let spread = right * cos(angle) + bitangent * sin(angle);
@@ -234,13 +235,13 @@ struct RainPaint {
         let tangent = (end.xy / end.w - start.xy / start.w) * f.size.zw;
         let side = normalize(vec2f(-tangent.y, tangent.x) + vec2f(.00001, 0));
         let focusWidth = .22 + .52 * mm * f.back.w / start.w;
-        let width = max(.55, focusWidth + blur * (1.1 + .9 * mm));
+        let width = max(.55, focusWidth + blur * (1.1 + .9 * mm + 1.1 * max(0., depth)));
         let clip = select(start, end, q.y > 0.);
         paint.pos = vec4f(clip.xy + q.x * side * width * clip.w / f.size.zw, clip.zw);
         let toCamera = normalize(1.5 * f.back.xyz + vec3f(-.004, -.018, .03) - p);
         let scattering = pow(max(0., dot(toCamera, -f.rim.xyz)), 3.);
         let keyCone = exp(-sq((p.xz - vec2f(-.10, -.02)) / vec2f(.36, .48)));
-        paint.opacity = min(.70, (.16 + .13 * mm + .23 * scattering) * focusWidth / width);
+        paint.opacity = min(.72, (.21 + .15 * mm + .24 * scattering) * sqrt(focusWidth / width));
         paint.radiance = .52 + .42 * keyCone + .23 * scattering + .13 * seed;
         paint.softness = blur;
     } else if (state == rainRipple) {
@@ -272,8 +273,8 @@ struct RainPaint {
     let rr = dot(a.uv, a.uv);
     if (a.state == rainRipple) {
         let r = sqrt(rr);
-        let outer = exp(-pow((r - .83) * 14., 2.));
-        let inner = exp(-pow((r - .60) * 18., 2.)) * smoothstep(.025, .10, a.softness);
+        let outer = exp(-sq(vec2f((r - .83) * 14., 0)));
+        let inner = exp(-sq(vec2f((r - .60) * 18., 0))) * smoothstep(.025, .10, a.softness);
         let light = .41 + .59 * abs(a.uv.y);
         return vec4f(vec3f(.56, .62, .67) * a.radiance, (outer + inner * .32) * light * a.opacity);
     }

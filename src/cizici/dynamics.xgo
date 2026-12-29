@@ -4,10 +4,12 @@ import "math"
 
 type Dynamics struct {
 	activeTime, remainder, water, rain float64
+	rainWet                            float64
 	pose                               [48]float32
 }
 
-const RainCount = 640
+const RainCount = 1152
+const RainDrawCount = 5 * RainCount // One drop and up to four impact fragments.
 
 var Partitions = [8]int{0, 2216, 4477, 6757, 9088, 11400, 13610, 15535}
 var SensitiveCount = [7]int{656, 656, 670, 669, 639, 610, 481}
@@ -60,15 +62,21 @@ func (r *Dynamics) Water(v []float32) int {
 	return n
 }
 func (r *Dynamics) Rain(v []float32, on bool) bool {
-	v[63] = 0
+	dt := math.Min(.05, float64(v[76]))
 	if on {
-		v[63] = 1
+		r.rainWet += (1 - r.rainWet) * (1 - math.Exp(-dt*.46))
+		v[63] = 1 + .75*float32(r.rainWet)
 		if r.rain == 0 {
-			v[63] = 2
+			v[63]++
 		}
-		r.rain = 2.5
+		r.rain = 2.8
 	} else {
-		r.rain = math.Max(0, r.rain-math.Min(.05, float64(v[76])))
+		r.rain = math.Max(0, r.rain-dt)
+		r.rainWet *= math.Exp(-dt * (.13 + .78*float64(v[35])))
+		if r.rainWet < .005 {
+			r.rainWet = 0
+		}
+		v[63] = -.75 * float32(r.rainWet)
 	}
 	return r.rain > 0
 }

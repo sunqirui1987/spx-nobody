@@ -24,9 +24,12 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install XGo
+        env:
+          XGO_VERSION: v1.6.2
         run: |
-          GOBIN="$RUNNER_TEMP/xgo-bin" go install github.com/goplus/xgo/cmd/xgo@v1.6.2
+          GOBIN="$RUNNER_TEMP/xgo-bin" go install "github.com/goplus/xgo/cmd/xgo@$XGO_VERSION"
           echo "$RUNNER_TEMP/xgo-bin" >> "$GITHUB_PATH"
+          echo "XGOROOT=$(go env GOMODCACHE)/github.com/goplus/xgo@$XGO_VERSION" >> "$GITHUB_ENV"
       - name: Build Web app
         run: make build
       - name: Configure Pages

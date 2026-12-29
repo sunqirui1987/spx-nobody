@@ -35,6 +35,7 @@ make check
 | 滚轮、`=`、`-` 或触控板缩放 | 以指针位置为参照缩放。 |
 | `1`、`2`、`3` | 选择手电筒、喷水、吹风机。按住鼠标主键或空格使用。 |
 | `0` 或 `Home` | 恢复初始视角。 |
+| 界面的降雨按钮 | 切换 3D 场景降雨。 |
 | `R`、`H` | 分别重置场景、切换控件显示。 |
 
 Web 可用查询参数设置初始状态。例如 [24 岁与轻量模式](http://127.0.0.1:8787/?yas=24&hafif=1)。全部参数和手势说明见 [PRD 的交互章节](PRD.md#交互与网页参数)。
@@ -46,13 +47,13 @@ Web 可用查询参数设置初始状态。例如 [24 岁与轻量模式](http:/
 | 路径 | 职责 |
 | --- | --- |
 | `src/` | XGo 场景、控制笼、年龄形变、材料、相机、交互和温度响应。 |
-| `internal/anatomy/` | Web 测量数据包及读取逻辑。 |
+| `internal/anatomy/` | 测量数据包及读取逻辑。 |
 | `internal/browser/` | WebGPU、浏览器事件、DOM 控件、音频与 Web 人像求解调度。 |
 | `tools/` | 双端入口、着色器、Web 页面，以及 macOS 的 AppKit 和 Metal 适配。 |
 | `internal/render/` | 用于回归测试和静态输出的离屏 GPU 渲染。 |
 | `scripts/serve/`、`scripts/pack/` | Go 静态文件服务和 XGo 数值数据打包工具。 |
 
-Web 以 `GOOS=js GOARCH=wasm` 编译，从内嵌测量数据组装人像，向浏览器 WebGPU 提交绘制。macOS 以 `GOOS=darwin CGO_ENABLED=1` 编译，从 XGo 程序化模型生成几何和毛发，使用 Metal 后端绘制在 AppKit 窗口中。两端复用场景状态、拓扑、逻辑坐标和基础着色器函数。
+两端从内嵌测量数据组装人像，共用 XGo 场景、逻辑坐标、组织与水体的帧调度及 WGSL 着色器。Web 以 `GOOS=js GOARCH=wasm` 编译，使用浏览器 WebGPU。macOS 以 `GOOS=darwin CGO_ENABLED=1` 编译，使用 Metal 后端绘制在 AppKit 窗口中。
 
 ## GitHub Pages
 

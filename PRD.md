@@ -42,7 +42,7 @@ Web 和 macOS 共用 XGo 场景、模型拓扑、输入约定及基础 WGSL 函�
 | R7 | 保持资产与运行方式便于维护 | 应用从构建产物取得几何数据、材质参数和 WGSL。Web 部署物为静态文件，开发服务使用 Go 标准库。参考数值资产可通过独立 XGo 工具重新打包。 |
 | R8 | 通过 GitHub Pages 发布 Web 应用 | Pages 的来源设为 GitHub Actions 后，推送到 `main` 自动构建并部署。站点在仓库路径下加载 Wasm，用户可直接在支持 WebGPU 的浏览器访问。 |
 
-Web 测量渲染与 macOS 程序化渲染各自有平台验收项。本文以共享行为、各端数据来源及实际执行的管线为准。
+两端从同一个测量数据包初始化人像，并共享场景行为、求解步进和着色器。平台验收分别确认浏览器和 macOS 窗口的输入、资源创建与呈现。
 
 ## XGo 实现策略
 
@@ -96,7 +96,7 @@ macOS 通过 `GOOS=darwin CGO_ENABLED=1 go build ./tools` 构建可执行文件�
 
 ### 自动发布
 
-`.github/workflows/pages.yml` 在 `main` 收到推送或手动运行时，安装 `go.mod` 指定的 Go 和固定版本的 XGo，再用 `make build` 生成静态产物。构建 job 上传 `.builds/web/`，部署 job 将该产物发布到 `github-pages` 环境。页面使用相对地址请求 `wasm_exec.js` 和 `portrait.wasm`，可部署在项目站点的仓库子路径。启用方式见 [README 的 GitHub Pages 章节](README.md#github-pages)。
+`.github/workflows/pages.yml` 在 `main` 收到推送或手动运行时，安装 `go.mod` 指定的 Go 和固定版本的 XGo，并把 `XGOROOT` 指向模块缓存中的 XGo 源码目录，再用 `make build` 生成静态产物。构建 job 上传 `.builds/web/`，部署 job 将该产物发布到 `github-pages` 环境。页面使用相对地址请求 `wasm_exec.js` 和 `portrait.wasm`，可部署在项目站点的仓库子路径。启用方式见 [README 的 GitHub Pages 章节](README.md#github-pages)。
 
 ## 交互与网页参数
 
@@ -114,7 +114,7 @@ macOS 通过 `GOOS=darwin CGO_ENABLED=1 go build ./tools` 构建可执行文件�
 | `R` | 重置场景，恢复年龄、温度、工具和视角的初始状态，并清除主要的瞬态效果。 |
 | `H` | 切换场景控件的可见性。 |
 
-Web 支持先按住一个触点，再用第二触点独立拉动另一处皮肤。若第二触点在 **160 ms** 内加入，输入层将其识别为捏合，以双指中点和距离变化更新视角。Web 的声音按钮用于启用声效。macOS 的原生面板提供年龄、温度、三个工具和恢复视角按钮。
+Web 支持先按住一个触点，再用第二触点独立拉动另一处皮肤。若第二触点在 **160 ms** 内加入，输入层将其识别为捏合，以双指中点和距离变化更新视角。两端的界面都可切换场景降雨。Web 的声音按钮用于启用声效。macOS 的原生面板提供年龄、温度、三个工具、降雨和恢复视角按钮。
 
 Web 参数由 `internal/browser/ui.xgo` 读取，可组合使用。例如 <http://127.0.0.1:8787/?yas=24&hafif=1>。
 
@@ -131,15 +131,15 @@ Web 参数由 `internal/browser/ui.xgo` 读取，可组合使用。例如 <http:
 | 路径 | 职责 |
 | --- | --- |
 | `tools/main.go` | 共享入口。调用当前目标的 `newPortrait` 初始化场景，再交给该目标的 `run`。 |
-| `tools/main_js.go` | Web 入口，调用 `cizici.MeasuredLive` 初始化测量人像，并将场景和拼接后的 Web 着色器交给 `internal/browser.Run`。 |
+| `tools/main_js.go` | Web 入口，将共享测量场景和拼接好的着色器交给 `internal/browser.Run`。 |
 | `internal/browser/` | 浏览器帧调度、Pointer Events、DOM 面板、Web Audio 和浏览器 WebGPU 调用。`face.xgo` 调度测量模型的表情、组织状态、皮肤图集和毛发。 |
 | `tools/main_darwin.go`、`tools/window_darwin.{h,m}` | CGO 桥接、AppKit 窗口、事件采样、工具面板和原生帧循环。 |
 | `tools/device_darwin.go` | 原生 WebGPU 资源、管线、Metal surface、提交与呈现。 |
-| `tools/common.wgsl`、`tools/portrait.wgsl` | 公共部分定义帧布局、投影、深度、眼睛、背景与天气粒子。macOS 将其与程序化变形、皮肤、毛发、水滴着色器拼接。 |
-| `tools/tissue.wgsl`、`tools/skin.wgsl`、`tools/mouth.wgsl` | Web 测量人像的组织求解、皮肤细节图集和口腔着色。 |
+| `tools/common.wgsl` | 定义共享帧布局、投影、深度、眼睛、背景与天气粒子。`tools/main.go` 将它与测量管线的模块拼接。 |
+| `tools/tissue.wgsl`、`tools/skin.wgsl`、`tools/mouth.wgsl` | 测量人像的组织求解、皮肤细节图集和口腔着色。 |
 | `tools/strands.wgsl` | 使用测量毛囊记录生成发丝，计算逐像素覆盖并合成透明毛发。 |
-| `tools/liquid.wgsl`、`internal/browser/liquid.xgo` | Web 流体求解、面部接触、水膜转移和屏幕空间折射。 |
-| `tools/rain.wgsl` | Web 场景降雨，包括俯视碰撞图、雨滴运动、附着、飞溅和地面涟漪。 |
+| `tools/liquid.wgsl`、`internal/browser/liquid.xgo` | 流体求解、面部接触、水膜转移和屏幕空间折射，以及浏览器后端的调度。 |
+| `tools/rain.wgsl` | 场景降雨，包括俯视碰撞图、雨滴运动、附着、飞溅和地面涟漪。 |
 | `internal/anatomy/`、`scripts/pack/` | 测量数据包的嵌入和段读取，及将原始数值数据重排为二进制段的离线转换器。 |
 | `tools/index.html`、`scripts/serve/` | 浏览器页面、Wasm 加载和开发用静态服务。 |
 | `src/cizici/` | 组合人像网格、材料与场景，处理交互和帧数据，并提供离屏参考渲染。 |
@@ -155,7 +155,7 @@ Go 根据 `_js.go`、`_darwin.go` 文件后缀选择平台实现。共享入口�
 ```mermaid
 flowchart TD
     A["控制笼、年龄数据、色素图、衣物版型"] --> B["平台 newPortrait"]
-    D["Web 测量数据包"] --> B
+    D["共享测量数据包"] --> B
     B --> G["静态 Geometry"]
     B --> L["共享 Live 场景"]
     W["Web Pointer Events 与 DOM"] --> I["共享 Input"]
@@ -182,9 +182,9 @@ flowchart TD
 
 UI 持有展示年龄 `Scene.Shown`，模型使用 `Scene.Age`。`yas.ModelAge` 在 8–58 岁区间用分段 Hermite 曲线校准展示年龄，`yas.Advance` 用带速度的临界阻尼响应跟踪目标。Web 滑块拖动时连续更新目标，松开时通过 `yas.Snap` 吸附到邻近的参考年龄或四舍五入到整数。`yas.Weights` 每次只混合相邻两套参考形态，权重和为 1。
 
-`prepareLive` 在启动时求出 **8、24、58、90** 岁四组位置和焊接法线，连同基础色、区域和遮罩打包到 `Geometry.Rest`。macOS 的 `NewLive` 使用控制笼细分结果，并生成程序化毛发根部。Web 的 `MeasuredLive` 复用拓扑和 UV，将基准点和三个年龄位移换成测量形态，再通过同一个 `prepareLive` 计算法线和衣物。年龄响应还用于瞳孔半径、抓握和恢复系数。
+`prepareLive` 在启动时求出 **8、24、58、90** 岁四组位置和焊接法线，连同基础色、区域和遮罩打包到 `Geometry.Rest`。参考路径的 `NewLive` 使用控制笼细分结果，并生成程序化毛发根部。两个实时入口使用 `MeasuredLive` 复用拓扑和 UV，将基准点和三个年龄位移换成测量形态，再通过同一个 `prepareLive` 计算法线和衣物。年龄响应还用于瞳孔半径、抓握和恢复系数。
 
-### Web 测量数据与离线打包
+### 测量数据与离线打包
 
 `internal/anatomy/portrait.bin` 通过 `go:embed` 编入使用测量数据的目标。文件由连续的小端段组成。每段的前 12 字节是以零填充的名字，后 4 字节是有效数据长度，数据末尾填充到 16 字节边界。`anatomy.Sections` 按名字返回原始切片，`anatomy.Floats` 将适用的切片解释为 `float32`。
 
@@ -207,7 +207,7 @@ xgo run ./scripts/pack /path/to/numeric-exports /path/to/skin-tables /tmp/portra
 
 ### 皮肤、眼睛、毛发与衣物
 
-下列程序化材质与毛发细节由 macOS 实时后端或离屏路径使用。眼球与衣物的基础几何由共享场景生成。
+程序化材质和毛发生成为参考路径服务。测量路径另外使用测量色素图、毛囊与口腔数据。眼球与衣物的基础几何由共享场景生成。
 
 - **皮肤底色**由两张内嵌的 `48 × 48` 双通道色素图得到。`doku.DecodePigment` 将有符号预测差分还原成对数值，`Sample` 先在对数域做双线性插值，再取指数。`cizici.SkinRGB` 对 **400–700 nm**、间隔 **10 nm** 的 31 个波段求反射，结合 D65 光源、CIE 配色函数及血红蛋白吸收，得到白点归一化的 RGB。启动时把模型写入 `4 × 64 × 64` 查找表，按氧合、黑色素、血液浓度插值，为各顶点生成底色。
 - **细节和表情**由顶点与片元阶段共同生成。计算着色器处理眨眼时的眼睑位移、头肩呼吸、下颌和眉毛动作。皮肤片元着色器按模型空间坐标生成毛孔、皱纹、雀斑、眼窝及湿润高光，将它们和底色、灯光及深度采样结果合成。
@@ -223,7 +223,7 @@ xgo run ./scripts/pack /path/to/numeric-exports /path/to/skin-tables /tmp/portra
 
 `Scene.Step` 管理空闲、旋转、抓取、工具使用及参考界面操作等状态。拖动相机会更新偏航和俯仰目标角，`sayfa.Orbit` 对目标角使用带阻尼的更新，在释放时加入有限的滑动惯性。较高倍率下，输入移动的是有界平移量。滚轮和按键通过指数因子更新倍率，再调整平移以尽量保留指针下的观察点。
 
-抓取开始时，`pickMesh` 从相机位置发出射线，扫描按当前年龄混合过的网格顶点，按沿射线距离及离轴距离选取锚点。抓取过程中复用该锚点，两端的实时循环都无需读回 GPU 深度图。指针位移沿相机的右、上方向换算为世界空间位移，再经随年龄变化的抓握系数限幅。主抓取用弹簧状态保存位移与速度，Web 第二抓取有独立锚点和偏移。macOS 的变形着色器在锚点周围叠加局部衰减位移，并根据形变梯度修正法线。Web 组织着色器由这两组锚点和位移构造软组织节点的局部约束。
+抓取开始时，`pickMesh` 从相机位置发出射线，扫描按当前年龄混合过的网格顶点，按沿射线距离及离轴距离选取锚点。抓取过程中复用该锚点，两端的实时循环都无需读回 GPU 深度图。指针位移沿相机的右、上方向换算为世界空间位移，再经随年龄变化的抓握系数限幅。主抓取用弹簧状态保存位移与速度，Web 第二抓取有独立锚点和偏移。实时组织着色器由这两组锚点和位移构造软组织节点的局部约束。
 
 ### 温度、喷水和吹风
 
@@ -233,17 +233,17 @@ xgo run ./scripts/pack /path/to/numeric-exports /path/to/skin-tables /tmp/portra
 
 ## Go 与 WGSL 的数据布局
 
-两端在建立管线时上传 `Geometry`。实时循环每帧更新 **320 字节**的共享 uniform，GPU 端生成变形后的顶点和更新水滴。索引与参考形态在初始化后复用。下表列出公共帧布局和 macOS 程序化管线的资源绑定。索引缓冲使用 `uint32`，独立于 bind group。
+两端在建立管线时上传 `Geometry`。实时循环每帧更新 **320 字节**的共享 uniform，GPU 端生成变形后的顶点和更新水滴。索引与参考形态在初始化后复用。下表列出公共帧布局和实时测量管线的基础绑定。索引缓冲使用 `uint32`，独立于 bind group。
 
 | Group 0 绑定 | WGSL 类型 | 数据与尺寸 |
 | --- | --- | --- |
 | `0` | `Frame` uniform | 20 个 `vec4f`，共 80 个 `float32`、320 字节。 |
 | `1` | `array<Rest>`，只读 | 每项 160 字节。四个位置、四个法线、基础色与区域、遮罩。 |
 | `2`、`3` | `array<Point>` | 同一块 GPU 缓冲的读写和只读绑定，每项 64 字节。存储变形位置、受力标记、法线、材质和遮罩。 |
-| `4` | `array<Root>`，只读 | 每项 32 字节。三个顶点索引与类型，以及两个重心坐标分量、长度与随机种子。 |
+| `4` | `array<Follicle>`，只读 | 每项 48 字节。包括三角形索引与类型、压缩的根部参数、曲率和色素。 |
 | `5` | `occlusion: texture_depth_2d` | 与当前渲染分辨率一致的相机深度纹理，用于皮肤遮蔽和水滴碰撞。 |
 | `6` | `shadows: texture_depth_2d` | 固定为 `1024 × 1024` 的主光源深度图。 |
-| `7`、`8` | `array<Drop>` | 同一块 GPU 缓冲的读写和只读绑定，共 4,096 项。每项 32 字节，包含世界位置、剩余寿命、速度和吸附标记。 |
+| `7`、`8` | `array<Liquid>` | 流体粒子的读写与只读绑定。每项 64 字节，装载位置、速度、预测位置与修正值。 |
 
 `Frame` 里的槽位以 `vec4f` 为单位，下标从 0 开始。
 
@@ -254,7 +254,7 @@ xgo run ./scripts/pack /path/to/numeric-exports /path/to/skin-tables /tmp/portra
 | `6` | `ages` | 8、24、58、90 岁的混合权重。 |
 | `7–10` | `grab`、`pull`、`other`、`tug` | 两处抓取的锚点和位移，第四分量分别携带灯光、风、湿润和短暂反应强度。 |
 | `11–13` | `aim`、`skin`、`gaze` | 瞄点与雪量，肤色反应与出汗，注视偏移与瞳孔半径。 |
-| `14–15` | `eyeR`、`eyeL` | 右眼和左眼中心。Web 另用 `eyeR.w` 传入下颌开启角，`eyeL.w` 供降雨发射控制。 |
+| `14–15` | `eyeR`、`eyeL` | 右眼和左眼中心。实时渲染另用 `eyeR.w` 传入下颌开启角，`eyeL.w` 存放降雨与累计湿润状态。 |
 | `16–17` | `wet`、`air` | 湿润区域和喷水时刻、雾气，以及颤抖、呼吸、湿度和短暂反应。 |
 | `18` | `size` | 渲染端填入逻辑视图与 GPU 像素的换算因子、逻辑视窗半宽和半高。 |
 | `19` | `extra` | 帧间隔、喷水批次号、当前帧的发射标记和水滴阶段剩余时间。 |
@@ -263,31 +263,29 @@ xgo run ./scripts/pack /path/to/numeric-exports /path/to/skin-tables /tmp/portra
 
 ## GPU 每帧如何绘制
 
-下列顺序对应 `tools/device_darwin.go` 中的程序化实时路径。浏览器适配位于 `internal/browser/device.xgo`，两端共享相机投影、相机与光源深度、眼睛、背景以及天气粒子入口。
+浏览器适配位于 `internal/browser/device.xgo`，原生适配位于 `tools/device_darwin.go`。两端使用相同的着色器模块与场景参数，分别用浏览器 WebGPU API 和 Go 原生 WebGPU 绑定组织 pass。
 
-1. 上传 `Frame` 后运行 `deform`。每个工作组处理 64 个顶点，将参考形态混合、抓取、眨眼、呼吸和工具反应写入 `Point` 缓冲。
-2. 用同一套索引绘制 `viewDepth` 和 `sunDepth`。相机深度以当前渲染分辨率记录前方表面，光源深度在固定分辨率记录几何遮挡。
-3. 有活动水滴阶段时运行 `splash`，64 个工作组覆盖 4,096 个水滴。计算阶段将发射、重力、风和相机深度碰撞结合起来，用深度差估计表面坡度。吸附水滴仍在世界空间更新，因此可随相机移动重新投影。
-4. 在主颜色 pass 依次绘制渐变背景、皮肤与衣物、眼睛、毛发，按状态追加水滴、雾和雪。皮肤片元从相机深度估算屏幕空间遮蔽，并对主光深度进行多点采样形成软阴影。透明几何保留深度测试和 Alpha 混合。
+1. 上传 `Frame` 和表情系数，准备当前年龄的皮肤图集并推进组织求解。运行 `deform` 将年龄形态、组织位移、眨眼和呼吸作用写入 `Point` 缓冲。
+2. 用同一套索引绘制相机深度与接触 UV、主光源深度，以及降雨时的俯视深度。相机深度记录当前可见表面，光源深度记录几何遮挡。
+3. 按需更新降雨和流体，在图像空间计算毛发覆盖，并推进受雨滴、喷水和吹风影响的 UV 水膜。
+4. 在主颜色 pass 依次绘制背景、皮肤与衣物、口腔、眼睛和透明毛发，再按状态绘制天气粒子。有活动水体时，将水面深度、累计厚度和背后颜色合成为折射画面。
 5. 将各阶段编码到同一条命令缓冲后提交 GPU 队列，再调用 `Present` 显示 Metal surface。浏览器对应的显示目标为 `GPUCanvasContext` 的当前纹理，由浏览器完成合成。
 
-实时路径不会逐帧把渲染结果读回 Go。调整窗口或分辨率时，两端重建随尺寸变化的深度附件，并更新引用相机深度视图的 bind group。Web 还重建逐像素毛发缓冲，macOS 更新水滴计算绑定。主光深度图和静态几何缓冲继续复用。
+实时路径直接在 GPU 上合成。调整窗口或分辨率时，后端重建随尺寸变化的深度、颜色和接触纹理及逐像素毛发缓冲，并更新引用这些资源的 bind group。主光深度图和静态几何缓冲继续复用。
 
-### Web 测量管线
+### 测量管线
 
-Web 入口将 `common.wgsl` 与测量管线的着色器片段拼接。浏览器适配层按下颌开启程度与左右侧表情生成 **48 个 `float32`** 的动作 uniform，每帧上传并复用 GPU 组织状态。组织求解以 **480 Hz** 累计子步，未满整步的时间留给下一帧。每个子步先预测 **15,535** 个节点，再按七个节点区间依次松弛，重复四轮后更新节点速度。
+共享入口将 `common.wgsl` 与测量管线的着色器片段拼接。`cizici.Dynamics` 按下颌开启程度与左右侧表情生成 **48 个 `float32`** 的动作 uniform。后端逐帧上传动作并复用 GPU 组织状态。组织求解以 **480 Hz** 累计子步，未满整步的时间留给下一帧。每个子步先预测 **15,535** 个节点，再按七个节点区间依次松弛，重复四轮后更新节点速度。
 
 - **软组织求解**以 58 岁静息形态为求解空间。节点保存位移、前一步的位置偏移、速度和右端项。`predictTissue` 组合惯性、下颌铰链、肌肉靶点和两处抓取的约束。`relax` 按节点邻接表遍历弹簧、接缝和四面体，使用稳定 Neo-Hookean 应力、阻尼和纤维收缩求节点的三维更新，并按局部上限裁剪更新。`finishTissue` 更新速度和压缩信号。表面 `deform` 用离线生成的稀疏加权表将组织节点位移映射到皮肤，再混合年龄姿态与眼睑、呼吸动作。
 - **皮肤细节**通过实例化四边形把测量的皱纹和色素斑以加法混合累积到 `4096 × 4096 × 2` 的 `RGBA16Float` 纹理数组。相邻年龄使用奇偶两个驻留层，年龄进入新参考段时只重绘需要更新的层。片元着色器按年龄权重混合图集，低频色素网格采用四乘四邻域的三次样条插值。片元再从高度的屏幕导数重建法线扰动，从静息位置生成三维微表面细节。毛孔随屏幕采样变粗而衰减，并跨 UV 接缝保持连续。
 - **口腔着色**为口腔与舌头顶点设独立索引，按四个参考年龄插值牙齿参数。下颌、牙齿磨损、舌头运动和材料通过各自的顶点字段表达。牙齿、舌头与其他口腔组织使用不同的着色分支，与外部网格共享相机和深度测试。
 - **测量毛发**从每条 `Follicle` 记录解包三角形绑定、根部坐标、切线、角度、长度、半径、曲率和色素。计算着色器 `comb` 将曲线分段投影，在相机深度允许的位置写入逐像素覆盖。每个像素用三个原子槽保留最近的样本，`compositeHair` 根据深度和透明度将这些样本合成回画面。
 
-Web 的帧顺序为更新表情和皮肤图集、推进组织并变形、绘制相机深度和屏幕空间 UV、绘制光源深度、生成毛发覆盖。接着按水体状态推进流体，绘制背景、皮肤与衣物、口腔、眼睛、毛发及天气粒子，并在活动水体阶段合成折射。组织与图集独立于窗口分辨率，毛发覆盖的临时缓冲按每像素 12 字节分配。
+组织状态与皮肤图集独立于窗口分辨率，毛发覆盖的临时缓冲按每像素 12 字节分配。
 
-| Group 0 的 Web 绑定 | 内容 |
+| Group 0 的附加绑定 | 内容 |
 | --- | --- |
-| `4` | 每条 48 字节的测量毛囊记录。 |
-| `7–8` | Web 流体粒子的读写与只读绑定，每项 64 字节，分别装载位置、速度、预测位置与修正值。 |
 | `9–15` | 四面体、组织节点、邻接数据、弹簧与纤维列表、接缝、节点状态、表面插值表。节点状态每项 64 字节。 |
 | `16–17` | 192 字节的表情 uniform，以及为每个节点区间保存的 16 字节范围 uniform。 |
 | `18–21` | 皮肤细节实例、两层图集、线性采样器、低频色素网格。 |
@@ -298,7 +296,7 @@ Web 的帧顺序为更新表情和皮肤图集、推进组织并变形、绘制�
 | `33–35` | 液体表面深度、液体背后的场景颜色、每像素累计水层厚度。 |
 | `60–62` | 俯视降雨深度图，以及雨滴状态的读写和只读绑定。 |
 
-### Web 流体
+### 流体
 
 `src/su/glass.xgo` 生成倒水的发射体积分布。`liquid.wgsl` 使用 **34,800** 个粒子描述一批水，按 **360 Hz** 子步推进。每个子步先预测位置，通过 `64 × 64 × 64` 的散列表组织粒子，并从附近网格收集至多 64 个近邻。随后执行三轮密度约束与位置修正，同时叠加张力、黏性和风的影响。
 
@@ -306,9 +304,9 @@ Web 的帧顺序为更新表情和皮肤图集、推进组织并变形、绘制�
 
 合成时先绘制水体深度和累计厚度，再以局部深度梯度估计表面法线，根据水层厚度偏移并衰减背景颜色，同时加入反射与高光。窗口变化会更新接触 UV、液体深度、背景和厚度纹理。
 
-### Web 场景降雨
+### 场景降雨
 
-Web 工具栏可切换场景降雨。降雨着色器通过 `rainDepth` 对变形网格做俯视投影，将世界空间的 XZ 坐标映射到高度图。计算着色器 `stepRain` 更新 640 个雨滴槽位，按高度判断雨滴与头部或地面相交的位置，并利用相邻高度估算局部法线。雨滴在下落、贴附、飞溅和地面涟漪状态间转换。打开下雨时播种初始雨量，关闭时停止发射。`rainVertex` 根据状态生成雨线、水珠或环纹实例，`rainPixel` 计算透明度并参与场景合成。
+两端的工具栏可切换场景降雨。降雨着色器通过 `rainDepth` 对变形网格做俯视投影，将世界空间的 XZ 坐标映射到高度图。计算着色器 `stepRain` 更新由 `cizici.RainCount` 定义的雨滴槽位，按高度判断雨滴与头部或地面相交的位置，并利用相邻高度估算局部法线。雨滴在下落、贴附、飞溅和地面涟漪状态间转换。打开下雨时播种初始雨量，关闭时停止发射。`rainVertex` 根据状态生成雨线、水珠或环纹实例，`rainPixel` 计算透明度并参与场景合成。
 
 ### 动态分辨率
 
@@ -326,7 +324,7 @@ Pointer Events 捕获拖动中的指针，取消或失焦时清理按钮和键�
 
 ### macOS
 
-macOS 构建把 `common.wgsl` 与 `portrait.wgsl` 拼成一个着色器模块。Go 在初始化时用 `runtime.LockOSThread` 保持 AppKit 操作在主线程。Objective-C 桥接创建 `NSWindow`、挂载 `CAMetalLayer`、注册鼠标与键盘处理并布置原生控件。`NSTimer` 以约 60 Hz 触发 `drawPortrait`。Go 每帧读一次 `PortraitInput` 快照，将尺寸、Retina 比例、输入状态、滚轮增量和控件变化转换成共享输入。窗口不可见或最小化时跳过绘制。
+macOS 使用共享入口嵌入的测量人像着色器模块。Go 在初始化时用 `runtime.LockOSThread` 保持 AppKit 操作在主线程。Objective-C 桥接创建 `NSWindow`、挂载 `CAMetalLayer`、注册鼠标与键盘处理并布置原生控件。`NSTimer` 以约 60 Hz 触发 `drawPortrait`。Go 每帧读一次 `PortraitInput` 快照，将尺寸、Retina 比例、输入状态、滚轮增量和控件变化转换成共享输入。窗口不可见或最小化时跳过绘制。
 
 渲染器用 `cogentcore/webgpu/wgpu` 将 `CAMetalLayer` 建成 WebGPU surface，申请与 surface 兼容的设备，配置 FIFO 呈现。每帧获取当前 surface texture、创建视图、编码与提交命令、调用 `Present`，随后释放本帧资源。退出 AppKit 循环后释放深度附件、bind group、管线、缓冲和设备。初始化或渲染失败时由 AppKit 显示错误。
 
@@ -344,6 +342,8 @@ make build
 file .builds/web/portrait.wasm
 ```
 
+在 macOS 上运行 `GOOS=darwin CGO_ENABLED=1 go test ./tools`，可额外验证原生 Metal 测量管线。
+
 | 测试 | 覆盖范围 |
 | --- | --- |
 | `TestReferenceTopology` | 在 Go 端生成网格，用固定摘要核对三角形索引、UV 与接缝映射。 |
@@ -352,6 +352,7 @@ file .builds/web/portrait.wasm
 | `TestPortrait` | 检查头网格规模，并通过 GPU 离屏渲染验证四个参考年龄的画面中心有人脸、底边中央有衣物。 |
 | `TestLivePortrait` | 检查缓冲布局、索引、毛发根部绑定、参考年龄权重，验证拾取、双抓取回弹、喷水闭眼、湿润、吹干和冷热响应。 |
 | `TestQuality` | 验证长时间暂停被忽略，持续慢帧触发降档，稳定后恢复分辨率。 |
+| `TestMetalPortrait` | 检查 Metal 测量渲染在四个参考年龄下的画面中心，并在调整尺寸、喷水和下雨后再次验证可见人脸。 |
 
 `make check` 主要覆盖共享实现。平台入口可以用以下流程验收。
 
@@ -375,7 +376,7 @@ file .builds/web/portrait.wasm
 | 年龄轨迹、形态配比和吸附点 | `src/yas/yas.xgo` 和 `src/yas/kart.xgo`。涉及确定性数值变化时，核对 `TestAgeReference` 的参考输入和预期结果。 |
 | 几何、拓扑与皮肤底色 | `src/yontu/`、`src/kafes/`、`src/doku/`，以及 `src/cizici/mesh.xgo`、`raster.xgo`、`spectrum.xgo`。 |
 | 交互或温度响应 | `src/cizici/scene.xgo`、`live.xgo`、`weather.xgo` 和 `src/alet/isi/isi.xgo`。跨平台输入规则在 `src/sayfa/input.xgo`。 |
-| 材质、变形、阴影与粒子 | 共享投影与深度从 `tools/common.wgsl` 开始，macOS 的程序化分支在 `tools/portrait.wgsl`。涉及绑定、纹理格式或执行顺序时检查对应平台的设备实现。 |
+| 材质、变形、阴影与粒子 | 共享投影与深度从 `tools/common.wgsl` 开始，测量材质、组织、水体和天气各自在相应的 WGSL 文件维护。涉及绑定、纹理格式或执行顺序时检查两端的设备实现。 |
 | 测量数据与导入 | `scripts/pack/main.xgo`、`internal/anatomy/data.xgo`、`src/cizici/measured.xgo`。 |
 | Web 控件、手势和声音 | `tools/index.html`、`internal/browser/input.xgo`、`internal/browser/ui.xgo`。 |
 | macOS 窗口、设备与构建入口 | `tools/window_darwin.m`、`tools/main_darwin.go`、`tools/device_darwin.go` 和 `Makefile`。 |

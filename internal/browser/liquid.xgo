@@ -94,6 +94,9 @@ func (r *renderer) simulateWater(e js.Value, v []float32) {
 		r.contact.dispatch(p, su.Count)
 		p.Call("end")
 	}
+}
+
+func (r *renderer) advanceFilm(e js.Value) {
 	e.Call("clearBuffer", r.buffers[32])
 	film := e.Call("beginComputePass")
 	r.runoff.dispatch(film, 512*512)

@@ -80,6 +80,28 @@ fn bead(uv:vec2f)->vec3f{
  let z=1.-smoothstep(.68,1.,dot(d,d));
  return vec3f(d*z,z*step(.4,r));
 }
+
+// Small moving water threads visually connect nearby beads on the face.
+fn rainThreads(p:vec3f, wet:f32)->vec2f{
+ let front=smoothstep(.050,.092,p.z);
+ let exposed=front*smoothstep(.22,.69,wet);
+ if(exposed<=0.){return vec2f(0);}
+ let lateral=118.*p.x+2.8*(p.z-.075)*sign(p.x);
+ let lane=floor(lateral);
+ let seed=random(vec2f(lane,23.));
+ let offset=random(vec2f(lane,47.));
+ let age=fract(f.key.w*mix(.23,.47,seed)+offset);
+ let head=mix(.106,.064,offset)-mix(.109,.161,seed)*pow(age,1.46);
+ let y=p.y-head;
+ let x=fract(lateral)-mix(.26,.74,seed)+.11*sin(p.y*57.+offset*6.28);
+ let halfWidth=mix(.065,.125,offset);
+ let trail=(1.-smoothstep(.022,halfWidth,abs(x)))
+           *smoothstep(-.001,.003,y)*(1.-smoothstep(.009,.026+.036*seed,y));
+ let tip=exp(-sq(vec2f(x/halfWidth,y/.0026)));
+ let visible=exposed*smoothstep(.57,.85,seed)*(1.-smoothstep(.88,1.,age));
+ return vec2f(trail,tip)*visible;
+}
+
 @fragment fn skinPixel(a:Vary)->@location(0) vec4f{
  let p=a.p.xyz;let px=screen(a.pos);let n0=normalize(a.n);
  let X=dpdx(p)*1000.;let Y=dpdy(p)*1000.;
@@ -105,12 +127,22 @@ fn bead(uv:vec2f)->vec3f{
  let m=vec2f(512.)*a.uv-.5;let low=floor(m)/512.;let r=fract(m);
  let delta=vec2f(1./512.,0.);
  let pool=vec4f(f32(filmMass[wetCell(low)]),f32(filmMass[wetCell(low+delta)]),f32(filmMass[wetCell(low+delta.yx)]),f32(filmMass[wetCell(low+delta.xx)]));
- let film=clamp(mix(mix(pool.x,pool.y,r.x),mix(pool.z,pool.w,r.x),r.y)/246.,0.,1.)*f.other.w;
+ let rain=rainWetness();
+ let filmGain=max(f.other.w,select(sqrt(rain),1.,f.eyeL.w>=1.));
+ let film=clamp(mix(mix(pool.x,pool.y,r.x),mix(pool.z,pool.w,r.x),r.y)/246.,0.,1.)*filmGain;
  let runoffN=vec3f(dpdx(film),dpdy(film),0.);
+ let thread=rainThreads(p,rain);
+ let threadHeight=dot(thread,vec2f(.25,.66));
+ let threadSlope=vec3f(dpdx(threadHeight),dpdy(threadHeight),0.);
  if(a.color.w<0.){
    let light=.39+.78*key+.38*rim+beam+.095*pores;
    let weave=sin(tex.x*6.)*sin(tex.y*8.)*.04;
-   return vec4f(a.color.rgb*(light+weave)*(1.-.36*film),1.);
+   let absorption=rain*(.35+.65*smoothstep(-.06,.88,surface.y))
+                  *(.62+.38*noise(tex*vec2f(.032,.013)));
+   let fabricWet=clamp(.68*absorption+.65*film,0.,1.);
+   let sheen=pow(max(0.,dot(n,normalize(sun+back))),24.);
+   return vec4f(a.color.rgb*(light+weave*(1.-.6*fabricWet))*(1.-.54*fabricWet)
+                +vec3f(.068,.074,.079)*fabricWet*sheen,1.);
  }
  let mask=a.mask;
  let shadow=1.-min(.92,(.33-.2*f.ages.x)*mask.x+(.75-.57*f.ages.w)*mask.y+.11*mask.z*(1.-f.ages.x));
@@ -124,9 +156,12 @@ fn bead(uv:vec2f)->vec3f{
  let transmitted=lightBox(surface,sun,vec2f(.481,.808));
  let diffuse=.061+.143*fill+.30*rim+mix(vec3f(irradiance),vec3f(transmitted),vec3f(.54,.29,.15))*1.06;
  let halfV=normalize(sun+back);
- let damp=clamp(f.skin.w*.6+film+.16*f.air.z,0.,1.);
+ let rainFilm=rain*(.075+.21*smoothstep(-.2,.85,surface.y))
+              *mix(.46,1.,noise(tex*vec2f(.25,.055)));
+ let damp=clamp(f.skin.w*.6+film+rainFilm+.16*f.air.z,0.,1.);
  let drop=bead(tex*.14+vec2f(0,f.key.w*(.066+film*.21)));
- let wetN=normalize(n+vec3f(drop.xy,0)*damp*.9-runoffN*.94);
+ let threadN=threadSlope.x*f.right.xyz-threadSlope.y*f.up.xyz;
+ let wetN=normalize(n+vec3f(drop.xy,0)*damp*.9-runoffN*.94-threadN*.70);
  let oil=.87+.24*variation-.43*neck;
  let gleam=oil*(pow(max(0.,dot(wetN,halfV)),31.)*(.065+.27*damp)+.46*rim*pow(max(0.,dot(n,normalize(back+f.rim.xyz))),38.));
  let mouth=1.-smoothstep(.05,.6,abs(a.color.w-12.));
@@ -139,7 +174,11 @@ fn bead(uv:vec2f)->vec3f{
  rgb+=vec3f(.085,.048,.02)*beam+min(.12,a.p.w*3.)*vec3f(.32,.64,.56);
  rgb+=damp*drop.z*(.52*exp(-sq((drop.xy-vec2f(-.34,.4))*4.))-.1*drop.y-.035);
  let sheen=dot(normalize(sun+back),wetN);
- rgb+=film*vec3f(.84,.88,.92)*pow(max(0.,sheen),110.)*.62;
+ let threadSpec=.12*pow(max(0.,dot(wetN,normalize(back+f.rim.xyz))),19.)
+                +.42*pow(max(0.,sheen),53.);
+ rgb*=1.-.068*threadHeight;
+ rgb+=vec3f(.87,.91,.94)*((film+rainFilm*.55)*pow(max(0.,sheen),96.)*.62
+                        +threadHeight*threadSpec);
  return vec4f(rgb*(1.-.16*neck),1.);
 }
 

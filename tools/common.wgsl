@@ -25,6 +25,9 @@ fn blend(a:array<vec4f,4>)->vec3f {
  return (a[0]*f.ages.x+a[1]*f.ages.y+a[2]*f.ages.z+a[3]*f.ages.w).xyz;
 }
 fn eye(p:vec3f)->vec3f {return select(f.eyeL.xyz,f.eyeR.xyz,p.x>0.);}
+// The whole part of eyeL.w enables emission; the fractional part holds dampness.
+// After emission stops, only the negative dampness remains.
+fn rainWetness()->f32 {return select(-f.eyeL.w,fract(f.eyeL.w),f.eyeL.w>=1.)/.75;}
 const center=vec2f(400,360);
 fn project(p:vec3f)->vec4f{
  let v=p-vec3f(-.004,-.018,.03);

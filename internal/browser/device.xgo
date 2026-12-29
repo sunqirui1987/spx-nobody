@@ -50,7 +50,7 @@ type renderer struct {
 	vertices, indexCount, hairs                          int
 	size                                                 [4]float32
 	depthTexture                                         js.Value
-	rainDepth, rainStep, rainPaint                       stage
+	rainDepth, rainStep, rainWet, rainPaint              stage
 }
 
 const rainCount = cizici.RainCount
@@ -127,6 +127,7 @@ func setup(g cizici.Geometry, c *canvasInput, light bool, programs string) *rend
 	r.lampDepth = depthStage("sunDepth")
 	r.rainDepth = depthStage("rainDepth")
 	r.rainStep = r.makeStage(d.Call("createComputePipeline", object{"layout": "auto", "compute": code("stepRain")}), 0, 60, 61)
+	r.rainWet = r.makeStage(d.Call("createComputePipeline", object{"layout": "auto", "compute": code("rainWetContact")}), 0, 5, 29, 30, 62)
 	r.rainPaint = pipeline("rainVertex", "rainPixel", "triangle-strip", true, 0, 62)
 	r.eyes = pipeline("eyes", "eyePixel", "triangle-strip", false, 0)
 	r.hair = pipeline("background", "compositeHair", "triangle-strip", true, 0, 25)
@@ -172,6 +173,7 @@ func (r *renderer) draw(values []float32, raining bool) {
 		depthPass(r.rainDepth, r.buffers[60])
 		weather := e.Call("beginComputePass")
 		r.rainStep.dispatch(weather, rainCount)
+		r.rainWet.dispatch(weather, rainCount)
 		weather.Call("end")
 	}
 	e.Call("clearBuffer", r.buffers[24])
@@ -184,6 +186,9 @@ func (r *renderer) draw(values []float32, raining bool) {
 	if wet {
 		r.simulateWater(e, values)
 		display = r.buffers[34]
+	}
+	if wet || showRain || values[63] < 0 {
+		r.advanceFilm(e)
 	}
 	color := object{"view": display, "loadOp": "clear", "clearValue": []any{0, 0, 0, 1}, "storeOp": "store"}
 	depth := object{"view": r.depth, "depthLoadOp": "clear", "depthClearValue": 1, "depthStoreOp": "discard"}
@@ -206,7 +211,7 @@ func (r *renderer) draw(values []float32, raining bool) {
 	}
 	if showRain {
 		r.rainPaint.bind(pass)
-		pass.Call("draw", 4, rainCount)
+		pass.Call("draw", 4, cizici.RainDrawCount)
 	}
 	pass.Call("end")
 	if wet {
@@ -252,6 +257,7 @@ func (r *renderer) resize(c *canvasInput, light bool) {
 		r.mesh = r.makeStage(r.mesh.pipe, 0, 1, 3, 5, 6, 19, 20, 21, 31)
 		r.pixelBuffers(width, height)
 		r.liquidSize(width, height)
+		r.rainWet = r.makeStage(r.rainWet.pipe, 0, 5, 29, 30, 62)
 		r.comb = r.makeStage(r.comb.pipe, 0, 3, 4, 5, 24)
 		r.hair = r.makeStage(r.hair.pipe, 0, 25)
 	}

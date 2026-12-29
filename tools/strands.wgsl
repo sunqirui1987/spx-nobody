@@ -56,6 +56,7 @@ fn cover(a:vec3f,b:vec3f,r:f32,lum:f32,opacity:f32){
  let tangent=normalize(along-n*dot(n,along));
  let side=cross(n,tangent);
  let seed=f32(t.w>>16u)/65535.;
+ let wet=rainWetness()*smoothstep(.24,.83,noise(p.xz*81.+p.y*33.));
  if(size.x<=0.||size.y<=0.){return;}
  let lengthM=.001*size.x*select(1.,1.+young*select(.53,.06,extra),kind==0u);
  var radius=size.y*.000001*1870.13*f.back.w/f.size.y;
@@ -65,7 +66,7 @@ fn cover(a:vec3f,b:vec3f,r:f32,lum:f32,opacity:f32){
  let pigment=mix(max(0.,dye.x),.02,.76*f.ages.w);
  let melanin=mix(pigment,max(.27,pigment),young);
  let pale=1.-smoothstep(.01,.14,melanin);
- let base=(.056+.69*exp(-melanin*10.))*(.74+.58*seed)+young*.031;
+ let base=((.056+.69*exp(-melanin*10.))*(.74+.58*seed)+young*.031)*(1.-.44*wet);
  let light=.39+.87*max(0.,dot(n,f.key.xyz))+1.06*max(0.,dot(n,f.rim.xyz))+lamp(mouse+f.aim.xy);
  if(kind==0u){
    let thinning=smoothstep(.064,.109,p.y);
@@ -77,12 +78,12 @@ fn cover(a:vec3f,b:vec3f,r:f32,lum:f32,opacity:f32){
   let u=f32(k)/f32(count-1u);let h=lengthM*u;
   let theta=angle.x+.5*curve.x*h;let phi=.5*curve.y*h;
   let dir=tangent*(cos(theta)*cos(phi))+side*sin(phi)+n*sin(theta);
-  let q=p+h*(dir+wind*(gust*u*.42))+n*angle.y*.001*u;
+  let q=p+h*(dir+wind*(gust*u*.42)-vec3f(0,.26*wet*u,0))+n*angle.y*.001*u;
   let next=pixel(q);
   let axis=dot(dir,normalize(f.back.xyz+f.key.xyz));
   let spec=pow(max(0.,1.-axis*axis),17.)*(.27+.73*seed);
   let sheen=pow(max(0.,1.-pow(abs(dot(dir,normalize(f.back.xyz+f.rim.xyz))),2.)),22.);
-  cover(prev,next,radius*(1.-.6*u*u),light*(base+.32*spec+.11*sheen+.13*pale),opacity);
+  cover(prev,next,radius*(1.-.6*u*u),light*(base+(.32+.38*wet)*spec+(.11+.14*wet)*sheen+.13*pale*(1.-.55*wet)),opacity);
   prev=next;
  }
 }
